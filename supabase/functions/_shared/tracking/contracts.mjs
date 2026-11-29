@@ -1,3 +1,5 @@
+import { trafficFields } from './traffic.mjs';
+
 export const CHECKOUTS=Object.freeze({
  custom:{version:'1',authentication:'rotatable bearer credential',historical:false,states:['pending','paid','refused','cancelled','refunded','chargeback','disputed']},
  hotmart:{version:'2.0.0',authentication:'X-HOTMART-HOTTOK',historical:true,states:['pending','paid','refused','cancelled','refunded','chargeback','disputed']},
@@ -26,7 +28,9 @@ export const timestamp=value=>{
  return d.toISOString();
 };
 const text=(value,max=200)=>value==null?null:String(value).slice(0,max);
-const stripTracking=t=>Object.fromEntries(['mm_click_id','utm_source','utm_medium','utm_campaign','utm_term','utm_content','campaign_id','adset_id','ad_id','gclid','gbraid','wbraid','fbclid','src','sck','xcod','first_touch'].filter(k=>t?.[k]!=null).map(k=>[k,k==='first_touch'?stripTracking(t[k]):text(t[k],250)]));
+const stripTracking=(t,includeFirst=true)=>Object.fromEntries([...trafficFields,...(includeFirst?['first_touch']:[])]
+ .filter(k=>t?.[k]!=null&&(k==='first_touch'||['string','number'].includes(typeof t[k])))
+ .map(k=>[k,k==='first_touch'?stripTracking(t[k],false):text(String(t[k]).trim(),250)]));
 export function bridgeClick(t) {
  const copy=stripTracking(t||{});
  for(const key of ['sck','xcod','src']) if(/^mm_[a-f0-9-]{36}$/i.test(copy[key]||'')) copy.mm_click_id=copy[key].slice(3);

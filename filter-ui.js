@@ -9,7 +9,11 @@
    let toggle=bar.querySelector('[data-filter-disclosure]');
    if(!toggle){const open=bar.classList.contains('app-filter-expanded');toggle=document.createElement('button');toggle.type='button';toggle.className='quiet app-filter-toggle';toggle.dataset.filterDisclosure='';toggle.setAttribute('aria-expanded',String(open));bar.classList.toggle('app-filter-collapsed',!open);bar.append(toggle);}
    const count=[...bar.querySelectorAll('select')].filter(el=>el.value).length;
-   toggle.innerHTML=filterIcon+'<span>Filtros'+(count?' · '+count:'')+'</span><span aria-hidden="true">⌄</span>';
+   if(bar.classList.contains('mt-order-filters')){
+    toggle.setAttribute('aria-label',count?'Filtros de pedidos, '+count+' ativos':'Filtros de pedidos');
+    toggle.classList.toggle('has-active-filters',count>0);
+    toggle.innerHTML=filterIcon+'<span aria-hidden="true">⌄</span>';
+   }else toggle.innerHTML=filterIcon+'<span>Filtros'+(count?' · '+count:'')+'</span><span aria-hidden="true">⌄</span>';
   });
  }
  document.addEventListener('click',e=>{const toggle=e.target.closest('[data-filter-disclosure]');if(!toggle)return;const bar=toggle.closest('.filters'),open=bar.classList.toggle('app-filter-expanded');bar.classList.toggle('app-filter-collapsed',!open);toggle.setAttribute('aria-expanded',String(open));});
@@ -105,7 +109,7 @@
   return sync;
  }
  const fallbackPickers=new Map();
- const nativeFilters='#tracking-dialog [data-form=cost] select, .mt-root .filters select, .mt-admin-filters select, .mt-ad-controls select, #client-sort, #firewall-outcome, #rf-state, .partner-toolbar select, #pg-withdrawals select[aria-label], #pg-docs select[aria-label]';
+ const nativeFilters='#tracking-dialog [data-form=cost] select, .mt-root .filters select, .mt-admin-filters select, .mt-ad-controls select, #orders-sort, #client-sort, #firewall-outcome, #rf-state, .partner-toolbar select, #pg-withdrawals select[aria-label], #pg-docs select[aria-label]';
  let selectId=0;
  function labelFor(select){
   const label=select.labels?.[0]?.cloneNode(true);

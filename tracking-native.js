@@ -13,6 +13,7 @@
  const fees=window.MagemindTrackingFees;
  const catalog=window.MagemindTrackingProducts;
  const campaignColumns=window.MagemindCampaignColumns;
+ const campaignManager=window.MagemindCampaignManager;
  const checkoutProviders=Object.keys(window.MagemindWebhookConnectors);
  const adProviders=['meta','google','tiktok'];
  const adViews=new Map();
@@ -28,10 +29,10 @@
  const notificationPreferences=[['pending','Pedidos pendentes'],['sales','Vendas aprovadas'],['renewals','Renovações'],['refusals','Pagamentos recusados'],['cancellations','Pedidos cancelados'],['refunds','Reembolsos'],['chargebacks','Chargebacks'],['disputes','Pagamentos em disputa'],['failures','Falhas de integração'],['hide_amount','Ocultar valores nos avisos']];
  let setup=null,costRules=[],costProducts=[],costHistory=false,celebrating=false,welcomePending=null,sessionStarted=Date.now(),onboardingExpanded=false;
  const day=timestamp=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date(timestamp));
- const state={workspace:null,tab:'overview',preset:'week',...periods.range('week'),currency:'BRL',page:1,status:'',provider:'',channel:'',payment:'',search:''};
+ const state={workspace:null,tab:'overview',preset:'week',...periods.range('week'),currency:'BRL',page:1,status:'',provider:'',channel:'',payment:'',search:'',orderSort:'newest'};
  function campaignView(provider){
   const key=state.workspace+':'+provider;
-  if(!adViews.has(key))adViews.set(key,{level:'campaign',sort:'spend_minor',direction:'desc',parent:'',account:'',accountIds:[],delivery:''});
+  if(!adViews.has(key))adViews.set(key,{level:'campaign',sort:'spend_minor',direction:'desc',parent:'',account:'',accountIds:[],delivery:'',checked:new Set(),nodes:[],visible:[],accounts:[]});
   return adViews.get(key);
  }
  function campaignLayout(view){
@@ -83,7 +84,7 @@
   const dialog=$('tracking-dialog');
   $('dialog-title').textContent=title;
   $('dialog-content').innerHTML=html;
-  dialog.classList.toggle('mm-glass',Boolean(dialog.querySelector('.mt-connections-panel,.mt-payment-fee,.mt-account-picker,.mt-order-detail,.mt-ad-detail,.mt-column-editor,[data-form=cost]')));
+  dialog.classList.toggle('mm-glass',Boolean(dialog.querySelector('.mt-connections-panel,.mt-payment-fee,.mt-account-picker,.mt-order-detail,.mt-ad-detail,.mt-column-editor,.mt-manager-dialog,[data-form=cost]')));
   dialog.scrollTop=0;
   if(dialog.open)window.focusDialogSurface(dialog);
   else window.openAccessibleDialog(dialog);
@@ -125,9 +126,9 @@
  };
  function ordersFilters(){
   const compact=!observer();
-  return '<div class="filters'+(compact?' mt-compact-filters mt-order-filters':'')+'">'+(compact?'<span data-tracking-toolbar></span>':'')+
-   '<label class="search"><input id="tracking-search" aria-label="Buscar pedidos" value="'+esc(state.search)+'" placeholder="Pedido, produto ou comprador"></label>'+
-   select('filter-status','Status',[['','Todos'],...Object.entries(statusLabel)],state.status)+select('filter-provider','Checkout',[['','Todos'],['custom','API própria'],...checkoutProviders.map(p=>[p,brand.name(p)])],state.provider)+select('filter-channel','Origem',[['','Todas'],['meta','Meta'],['google','Google'],['unattributed','Não atribuído']],state.channel)+select('filter-payment','Pagamento',[['','Todos'],['PIX','Pix'],['CREDIT_CARD','Cartão']],state.payment)+
+  return '<div class="filters'+(compact?' mt-compact-filters mt-order-filters':'')+'">'+
+   '<label class="search"><input id="tracking-search" type="search" inputmode="search" autocomplete="off" aria-label="Buscar pedidos" value="'+esc(state.search)+'" placeholder="Pedido, produto ou comprador"></label>'+
+   select('filter-status','Status',[['','Todos'],...Object.entries(statusLabel)],state.status)+select('filter-provider','Checkout',[['','Todos'],['custom','API própria'],...checkoutProviders.map(p=>[p,brand.name(p)])],state.provider)+select('filter-channel','Origem',[['','Todas'],...Object.entries(brand.sourceNames)],state.channel)+select('filter-payment','Pagamento',[['','Todos'],['PIX','Pix'],['CREDIT_CARD','Cartão'],['DEBIT_CARD','Débito'],['BOLETO','Boleto']],state.payment)+
    (compact?'<div class="mt-filter-actions">'+button('Exportar pedidos','export')+'</div>':button('Filtrar','filter','',true))+'</div>';
  }
  const paymentLabel=method=>({CREDIT_CARD:'Cartão',DEBIT_CARD:'Débito',PIX:'Pix',BOLETO:'Boleto'}[method]||method||'—');
@@ -160,6 +161,7 @@
   if(!DB.me||!window.trackingEnabled())return false;if(sessionReady)return sessionReady;
   if(user?.user_id===DB.me.id&&(state.workspace||observer()))return true;const uid=DB.me.id;
   sessionReady=(async()=>{sessionStarted=Date.now();onboardingExpanded=false;user={user_id:uid,email:DB.me.email};let saved={};try{saved=JSON.parse(localStorage.getItem('mm_tracking_state_'+uid)||'{}');for(const k of ['workspace','from','to'])if(saved[k])state[k]=saved[k];}catch{}
+   state.orderSort=saved.orderSort==='oldest'?'oldest':'newest';
    await loadWorkspaces();if(observer())Object.assign(state,{admin_client:'',admin_sort:'newest',admin_workspace:null});if(DB.me?.id!==uid){clear();return false;}state.simulation_only=workspace()?.simulation_only===true;state.preset=periods.presets.some(p=>p.id===saved.preset)?saved.preset:periods.validRange(saved.from,saved.to)?periods.infer(saved.from,saved.to,Date.now(),workspace()?.timezone):'week';syncInputs();return true;
   })().finally(()=>sessionReady=null);return sessionReady;
  }
@@ -179,13 +181,14 @@
   const active=document.activeElement;
   const focus=el.contains(active)&&active.id&&(filters?.contains(active)||active.closest('.mt-platform-tools'))?{id:active.id,value:active.value,start:active.selectionStart,end:active.selectionEnd}:null;
   const toolbar=$('tracking-toolbar');
-  if(el.contains(toolbar)){closePeriod();restoreTrackingToolbar();}
+  if(el.contains(toolbar)||el.contains($('tracking-refresh'))){closePeriod();restoreTrackingToolbar();}
   el.innerHTML=html;
   const slot=el.querySelector('[data-tracking-toolbar]');
   toolbar.toggleAttribute('data-inline-filters',Boolean(slot));
   slot?.replaceWith(toolbar);
   el.querySelector('.mt-order-filters .mt-filter-actions')?.prepend($('tracking-refresh'));
   window.MagemindFilters?.enhanceSelects(el);
+  if(state.tab==='ads')for(const group of el.querySelectorAll('.mt-ad-manager[data-platform]'))syncAdSelection(group);
   syncHeaderActions();
   if(expanded)el.querySelector('.mt-compact-filters')?.classList.add('app-filter-expanded');
   if(focus){
@@ -209,7 +212,7 @@
   const mount=state.tab==='settings'?$('settings-panel-tracking'):$('tracking-'+nativePage+'-mount');
   if(!mount)return;mount.appendChild($('tracking-module'));$('tracking-module').hidden=false;
   const toolbar=$('tracking-toolbar'), el=$('tracking-content'), scope=[DB.me.id,state.tab,state.workspace].join(':');
-  toolbar.hidden=['settings','integrations','products'].includes(state.tab);
+  toolbar.hidden=['settings','integrations','products'].includes(state.tab)||state.tab==='orders'&&!observer();
   toolbar.querySelector('.period-label').textContent=state.tab==='overview'?'Visão geral da sua operação':'Período e filtros da operação';
   if(renderedScope!==scope)restoreTrackingToolbar();
   if(state.tab==='overview'){
@@ -285,15 +288,73 @@
  async function orders(){
   if(!setup.checkout_ready)return connectionGate('orders',['kiwify','hotmart','cartpanda'],
    'Conecte seu checkout','Receba seus pedidos e acompanhe vendas e pagamentos por aqui.','setup-checkouts');
-  const data=await api('/list/orders',null,{search:state.search,status:state.status,provider:state.provider,channel:state.channel,payment:state.payment});
-  return ordersFilters()+panel('Todos os pedidos',data.rows.length?orderCards(data.rows)+table(['Pedido / checkout','Comprador','Status','Pagamento','Valor','Origem','Criado',''],data.rows.map(o=>'<tr><td>'+esc(o.external_id)+'<small>'+esc(o.provider)+'</small></td><td>'+esc(o.buyer_name||'Não informado')+'</td><td>'+pill(o.status)+(o.renewal?' <small>Renovação</small>':'')+'</td><td>'+esc(o.payment_method==='CREDIT_CARD'?'Cartão':o.payment_method==='PIX'?'Pix':o.payment_method||'—')+'</td><td>'+money(o.gross_minor)+'</td><td>'+esc(o.channel==='unattributed'?'Não atribuído':o.channel||'—')+'</td><td>'+dt(o.created_at)+'</td><td>'+button('Detalhes','order','data-id="'+esc(o.id)+'"')+'</td></tr>'))+paginate(data.total):'<p>Nenhum pedido encontrado. Ajuste a busca ou conecte seu checkout em Integrações.</p>');
+  const version=requestVersion;
+  const data=await api('/list/orders',null,orderQuery());
+  if(version===requestVersion&&data.page)state.page=data.page;
+  const order=select('orders-sort','<span class="sr-only">Ordenar pedidos</span>',
+   [['newest','Mais recentes primeiro'],['oldest','Mais antigos primeiro']],state.orderSort,'data-trigger-label="Ordem"');
+  const rows=data.rows.length?orderCards(data.rows)+table(['Pedido / checkout','Comprador','Status','Pagamento','Valor','Origem','Criado',''],data.rows.map(o=>
+   '<tr><td>'+esc(o.external_id)+'<small>'+esc(brand.name(o.provider))+'</small></td><td>'+esc(o.buyer_name||'Não informado')+'</td><td>'+pill(o.status)+(o.renewal?' <small>Renovação</small>':'')+'</td><td>'+esc(paymentLabel(o.payment_method))+'</td><td>'+money(o.gross_minor,o.currency,o.amount_scale)+'</td><td>'+esc(brand.source(o.channel))+'</td><td>'+dt(o.created_at)+'</td><td>'+button('Detalhes','order','data-id="'+esc(o.id)+'"')+'</td></tr>'))+paginate(data.total,36):
+   '<p>Nenhum pedido encontrado. Ajuste a busca ou os filtros.</p>';
+  return ordersFilters()+'<section class="panel mt-order-list"><div class="panel-head"><h2>Todos os pedidos</h2>'+order+'</div><div class="panel-body">'+rows+'</div></section>';
  }
+ const orderQuery=()=>({search:state.search,status:state.status,provider:state.provider,channel:state.channel,payment:state.payment,sort:state.orderSort});
 
  const adLevels={campaign:['Campanhas','Campanha'],group:['Conjuntos / grupos','Conjunto / grupo'],ad:['Anúncios','Anúncio']};
+ const adKey=row=>row.account_id+':'+row.entity_id;
+ const canManageAds=()=>!observer()&&['owner','admin'].includes(workspace()?.role);
+ const writableMeta=account=>Boolean(account?.connected&&account.mode!=='simulated'&&account.management_access!==false&&
+  window.MagemindIntegrationHealth.integrationHealth(account).kind!=='authorization');
+ const selectAdRow=(row,view)=>Boolean(view.accounts.some(account=>account.account_id===row.account_id&&writableMeta(account))&&
+   (!row.provider_status||['ACTIVE','PAUSED'].includes(row.provider_status)));
+ const selectedAds=view=>view.visible.filter(row=>view.checked.has(adKey(row))&&selectAdRow(row,view));
+ function syncAdSelection(section){
+  const view=campaignView(section.dataset.platform);
+  if(!section.querySelector('[data-ad-selection-count]'))return;
+  const rows=selectedAds(view),eligible=view.visible.filter(row=>selectAdRow(row,view)).length;
+  const header=section.querySelector('[data-ad-selection-all]');
+  if(header){header.checked=eligible>0&&rows.length===eligible;header.indeterminate=rows.length>0&&rows.length<eligible;}
+  for(const checkbox of section.querySelectorAll('[data-ad-selection]')){
+   checkbox.checked=view.checked.has(checkbox.dataset.adSelection);
+   checkbox.closest('tr').classList.toggle('mt-ad-selected',checkbox.checked);
+  }
+  const bar=section.querySelector('.mt-ad-selection-bar');
+  bar.hidden=!rows.length;
+  bar.querySelector('[data-ad-selection-count]').textContent=rows.length+(rows.length===1?' selecionado':' selecionados');
+  bar.querySelector('[data-action="ad-bulk-active"]').disabled=!rows.some(row=>row.status!=='ACTIVE');
+  bar.querySelector('[data-action="ad-bulk-pause"]').disabled=!rows.some(row=>row.status!=='PAUSED');
+ }
+ function adManagerScope(view){
+  return {workspace:state.workspace,level:view.level,parentId:view.parent||null,
+   accountId:view.account||view.accountIds[0]||null,accounts:view.accounts.filter(writableMeta),nodes:view.nodes,view};
+ }
+ function setAdRowStatus(row,status){
+  return api('/ad-status',{provider:row.provider,account_id:row.account_id,entity_id:row.entity_id,status,revision:Number(row.revision)});
+ }
+ campaignManager?.configure({
+  modal,
+  isCurrent:scope=>state.tab==='ads'&&state.workspace===scope.workspace,
+  setStatus:setAdRowStatus,
+  async created(scope,result,integration){
+   const account=scope.accounts.find(item=>item.id===integration)?.account_id;
+   const view=scope.view,{level}=result;
+   view.accountIds=account?[account]:[];
+   view.delivery='';state.search='';view.checked.clear();
+   view.level=level==='campaign'?'group':'ad';
+   view.parent=level==='ad'?result.parent:result.id;view.account=account||'';
+   metaReports.clear();
+   await render();
+   toast((level==='campaign'?'Campanha':level==='group'?'Conjunto':'Anúncio')+' '+(level==='campaign'?'criada':'criado')+' com a veiculação pausada.');
+  },
+  async changed(scope,outcomes){
+   for(const item of outcomes)if(['done','pending'].includes(item.state))scope.view.checked.delete(adKey(item.row));
+   metaReports.clear();await render();
+  }
+ });
  const adMetrics=[['spend_minor','Valor gasto'],['checkout_purchases','Vendas'],['cpa','CPA'],['impressions','Impressões'],['clicks','Cliques'],['ctr','CTR']];
  const metricsFor=provider=>provider==='meta'?adMetrics.map(([key,label])=>key==='checkout_purchases'?['network_purchases','Vendas (Meta)']:[key,label]):adMetrics;
  function adToggle(r,account){
-   const canManage=!observer()&&['owner','admin'].includes(workspace()?.role);
+   const canManage=canManageAds();
    const health=window.MagemindIntegrationHealth.integrationHealth(account);
    const active=r.status==='ACTIVE',label=active?'Ativo':'Pausado';
    const unavailable=r.provider_status&&!['ACTIVE','PAUSED'].includes(r.provider_status);
@@ -319,8 +380,8 @@
    return number(value);
   }
  function adDetailButton(row){
-  return button(esc(row.name)+'<span aria-hidden="true"> ›</span>','ad-detail',
-   'data-provider="'+esc(row.provider)+'" data-account="'+esc(row.account_id)+'" data-entity="'+esc(row.entity_id)+'"');
+  return button(esc(row.name)+'<span aria-hidden="true"> ›</span>',row.level==='ad'?'ad-detail':'ad-drill',
+   'data-provider="'+esc(row.provider)+'" data-account="'+esc(row.account_id)+'" data-entity="'+esc(row.entity_id)+'" data-level="'+esc(row.level)+'"');
  }
  function metaEditorUrl(row){
   const account=/^act_(\d+)$/.exec(row.account_id);
@@ -332,40 +393,55 @@
  }
  async function adDetail(provider,accountId,entityId){
   const w=state.workspace,request=++adDetailRequest;
-  const [report,integrations]=await Promise.all([api('/ad-management'),api('/integrations')]);
+  const view=campaignView(provider),{from,to}=state;
+  const preview=view.visible.find(item=>item.account_id===accountId&&item.entity_id===entityId);
+  modal(preview?.name||'Detalhes do anúncio','<div class="mt-ad-detail"><p role="status">Carregando resultados e criativo…</p></div>');
+  const remote=provider==='meta'&&pilot&&window.MagemindTrackingBackend?.edge&&!state.simulation_only?
+   window.MagemindTrackingBackend.edge({action:'meta_creative_detail',workspace:w,account_id:accountId,entity_id:entityId,from,to}).catch(()=>null):null;
+  const [report,integrations,live]=await Promise.all([api('/ad-management'),api('/integrations'),remote]);
   if(request!==adDetailRequest||state.workspace!==w||state.tab!=='ads')return;
   const rows=report.rows.filter(r=>r.provider===provider&&r.account_id===accountId&&r.connected);
-  const row=rows.find(r=>r.entity_id===entityId);
-  if(!row)throw Error('Este item não está disponível na conta de anúncios conectada.');
+  const saved=rows.find(r=>r.entity_id===entityId);
+  if(!saved){$('tracking-dialog').close();throw Error('Este item não está disponível na conta de anúncios conectada.');}
+  const row={...saved,...Object.fromEntries(Object.entries(live?.metrics||{}).filter(([,value])=>Number.isFinite(value)))};
   const integration=integrations.find(i=>i.provider===provider&&i.account_id===accountId&&i.connected);
   const parent=rows.find(r=>r.entity_id===row.parent_id);
-  const children=rows.filter(r=>r.parent_id===row.entity_id);
-  const next=row.level==='campaign'?'group':row.level==='group'?'ad':null;
-  const groupTitle=next==='group'?'Conjuntos de anúncios':'Anúncios';
-  const kind=adLevels[row.level][1];
-  const editUrl=!observer()&&['owner','admin'].includes(workspace()?.role)?metaEditorUrl(row):null;
-  const editingScope={campaign:'Nome, orçamento e estratégia da campanha.',group:'Público, posicionamentos, orçamento e calendário do conjunto.',ad:'Criativo, texto e destino do anúncio.'};
-  const attrs='data-provider="'+esc(provider)+'" data-account="'+esc(accountId)+'" data-entity="'+esc(entityId)+'" data-level="'+row.level+'"';
-  modal(row.name,'<div class="mt-ad-detail"><div class="mt-ad-detail-lead"><div><strong>'+esc(kind)+'</strong><small>'+esc(brand.name(provider))+' · '+esc(integration?.name||accountId)+'</small></div>'+adToggle(row,integration)+'</div>'+
-   (parent?'<p class="mt-ad-parent">'+adDetailButton(parent)+'</p>':'')+
-   '<section class="mt-ad-detail-card"><header><h3>Resultados</h3><small>'+esc($('tracking-period-dates').textContent)+'</small></header>'+
-   '<dl class="mt-ad-detail-metrics">'+metricsFor(provider).map(([key,label])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(adFormat(row,key))+'</dd></div>').join('')+'</dl></section>'+
-   (editUrl?'<section class="mt-ad-detail-card"><h3>Configuração</h3><p>'+editingScope[row.level]+'</p><a class="btn btn-ghost" href="'+esc(editUrl)+'" target="_blank" rel="noopener noreferrer">Editar na Meta <span aria-hidden="true">↗</span></a></section>':'')+
-   (next?'<section class="mt-ad-detail-card"><header><h3>'+groupTitle+'</h3><small>'+children.length+'</small></header>'+
-    (children.length?'<ul class="mt-ad-detail-children">'+children.slice(0,8).map(child=>'<li>'+adDetailButton(child)+'<small>'+esc(adFormat(child,'spend_minor'))+' · '+esc(child.effective_active?'Ativo':'Sem veiculação')+'</small></li>').join('')+'</ul>'+
-    button('Ver '+groupTitle.toLowerCase()+' na lista','ad-drill',attrs):'<p>Nenhum item vinculado foi encontrado.</p>')+'</section>':'')+'</div>');
+  const campaign=parent&&rows.find(item=>item.entity_id===parent.parent_id);
+  const siblingGroups=new Set(rows.filter(item=>item.parent_id===campaign?.entity_id).map(item=>item.entity_id));
+  const peers=rows.filter(item=>item.level==='ad'&&siblingGroups.has(item.parent_id));
+  const assessment=provider==='meta'?campaignManager?.performance(row,peers,money):null;
+  const editUrl=metaEditorUrl(row),metrics=metricsFor(provider).map(([key,label])=>[label,adFormat(row,key)]);
+  if(live?.metrics){
+   for(const [key,label] of [['reach','Alcance'],['link_clicks','Cliques no link'],['add_to_cart','Adições ao carrinho'],['checkout_start','Finalizações iniciadas'],
+    ['video_plays','Reproduções de vídeo'],['video_half','Vídeos vistos até 50%'],['frequency','Frequência']]){
+    if(row[key]!=null)metrics.push([label,number(row[key])]);
+   }
+   if(row.purchase_value_minor!=null){
+    metrics.push(['Valor de conversão',money(row.purchase_value_minor,adCurrency(row))]);
+    metrics.push(['ROAS (Meta)',row.spend_minor>0?number(row.purchase_value_minor/row.spend_minor)+'×':'—']);
+   }
+  }
+  modal(row.name,'<div class="mt-ad-detail mt-manager-dialog"><div class="mt-ad-detail-lead"><div><strong>Anúncio</strong><small>'+esc(brand.name(provider))+' · '+esc(integration?.name||accountId)+'</small></div>'+adToggle(row,integration)+'</div>'+
+   (parent?'<p class="mt-ad-parent">'+esc([campaign?.name,parent.name].filter(Boolean).join(' › '))+'</p>':'')+
+   (assessment?'<section class="mt-ad-insight" data-tone="'+assessment.tone+'" aria-label="Leitura do desempenho">'+campaignManager.icons.activity+
+    '<div><h3>'+esc(assessment.title)+'</h3><p>'+esc(assessment.detail)+'</p></div></section>':'')+
+   '<section class="mt-ad-detail-card"><header><h3>Resultados</h3><small>'+esc(dateLabel(from)+' — '+dateLabel(to))+'</small></header>'+
+   '<dl class="mt-ad-detail-metrics">'+metrics.map(([label,value])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl></section>'+
+   (live?.creative?campaignManager.creativeCard(live.creative):provider==='meta'?'<section class="mt-ad-detail-card"><h3>Criativo</h3><p>Os dados do criativo estão indisponíveis nesta conexão.</p></section>':'')+
+   (editUrl?'<div class="mt-manager-footer"><a class="btn btn-ghost" href="'+esc(editUrl)+'" target="_blank" rel="noopener noreferrer">Abrir no Gerenciador de Anúncios ↗</a></div>':'')+'</div>');
  }
  async function ads(){
   const [d,opts,integrations]=await Promise.all([api('/ad-management'),api('/ad-options'),api('/integrations')]);
   const connected=integrations.filter(i=>adProviders.includes(i.provider)&&i.connected&&!i.account_id.startsWith('oauth:'));
-  const canManage=!observer()&&['owner','admin'].includes(workspace()?.role);
+   const canManage=canManageAds();
   if(observer()&&!connected.length)return '<div class="mt-admin-empty"><div class="mt-connect-brands">'+adProviders.map(p=>brand.logo(p)).join('')+'</div><h3>Esta operação ainda não tem contas de anúncios conectadas</h3><p>As campanhas aparecerão aqui quando o responsável conectar uma conta.</p></div>';
   const platformHeading=p=>brand.logo(p)+'<h2>'+brand.name(p)+'</h2>';
   if(!connected.length)return connectionGate('campaign',adProviders,
    'Conecte sua conta de anúncios','Veja suas campanhas, acompanhe os resultados e gerencie os anúncios por aqui.','setup-ads');
   const query=state.search.toLocaleLowerCase('pt-BR');
-  const rows=d.rows.filter(r=>r.connected&&(!query||r.name.toLocaleLowerCase('pt-BR').includes(query)));
+  const rows=d.rows.filter(r=>r.connected&&(!query||r.name.toLocaleLowerCase('pt-BR').includes(query)||r.entity_id.includes(query)));
   const entityIndex=new Map(d.rows.map(row=>[[row.provider,row.account_id,row.entity_id].join(':'),row]));
+  const lookup=(provider,account,id)=>entityIndex.get([provider,account,id].join(':'));
   const groups=(await Promise.all(adProviders.map(async p=>{
    const heading=platformHeading(p);
    if(!connected.some(i=>i.provider===p)){
@@ -378,13 +454,19 @@
    const {level}=view;
    const [plural,singular]=adLevels[level];
    const parent=d.rows.find(r=>r.provider===p&&r.entity_id===view.parent&&r.account_id===view.account);
-   const accounts=connected.filter(item=>item.provider===p);
+   const accounts=connected.filter(item=>item.provider===p).map(item=>({...item,currency:opts.accounts.find(a=>a.provider===p&&a.account_id===item.account_id)?.currency||
+    d.rows.find(row=>row.provider===p&&row.account_id===item.account_id)?.account_currency||state.currency}));
+   view.accounts=accounts;
+   view.nodes=d.rows.filter(row=>row.provider===p&&row.connected);
+   const manager=p==='meta'&&pilot&&Boolean(campaignManager)&&canManage&&!state.simulation_only;
+   const writable=manager&&accounts.some(writableMeta);
    const selected=view.accountIds.filter(id=>accounts.some(a=>a.account_id===id));
    const account=r=>opts.accounts.find(a=>a.provider===r.provider&&a.account_id===r.account_id)?.name||r.account_id;
    let entries=rows.filter(r=>r.provider===p&&r.level===level
     &&(!selected.length||selected.includes(r.account_id))
     &&(!view.delivery||(view.delivery==='ACTIVE'?r.effective_active:!r.effective_active))
-    &&(!parent||(r.parent_id===parent.entity_id&&r.account_id===parent.account_id)));
+    &&(!parent||(r.account_id===parent.account_id&&(r.parent_id===parent.entity_id||
+     (parent.level==='campaign'&&level==='ad'&&lookup(p,r.account_id,r.parent_id)?.parent_id===parent.entity_id)))));
    const meta=p==='meta'&&campaignColumns;
    const customized=Boolean(meta&&campaignColumns.desktop.matches);
    let cols=[['status','Veiculação'],['name',singular],...metricsFor(p)].map(([key,label])=>({key,label}));
@@ -421,6 +503,10 @@
     return delta*(direction==='asc'?1:-1)||a.name.localeCompare(b.name,'pt-BR');
    };
    entries.sort(compare);
+   view.visible=entries;
+   const eligible=writable?entries.filter(row=>selectAdRow(row,view)):[];
+   const eligibleIds=new Set(eligible.map(adKey));
+   for(const key of view.checked)if(!eligibleIds.has(key))view.checked.delete(key);
    const countLabel=entries.length===1?singular:plural;
    const totals={};
    for(const key of ['checkout_purchases','impressions','clicks'])totals[key]=entries.every(row=>row[key]==null)?null:entries.reduce((sum,row)=>sum+Number(row[key]??0),0);
@@ -449,15 +535,31 @@
    const filters='<div class="mt-ad-controls">'+mobileSort+accountFilter+
     '<div class="mt-ad-delivery">'+select('ad-delivery-'+p,'<span class="sr-only">Veiculação</span>',[['','Todas'],['ACTIVE','Ativa'],['PAUSED','Pausada']],view.delivery,'data-empty-label="Veiculação"')+'</div></div>';
    const columnsButton=customized?'<button type="button" class="quiet mt-columns-button" data-action="ad-columns" aria-haspopup="dialog" aria-label="Personalizar colunas">'+campaignColumns.adjustIcon+'<span>Colunas</span></button>':'';
-   const breadcrumb=parent?'<div class="mt-ad-breadcrumb"><span>'+esc(parent.name)+'</span>'+button('Limpar seleção','ad-clear')+'</div>':'';
+   const ancestor=parent?.level==='group'?lookup(p,parent.account_id,parent.parent_id):null;
+   const crumbAttrs=row=>'data-account="'+esc(row.account_id)+'" data-entity="'+esc(row.entity_id)+'" data-level="'+esc(row.level)+'"';
+   const breadcrumb=parent?'<nav class="mt-ad-breadcrumb" aria-label="Hierarquia de anúncios">'+button('Campanhas','ad-root')+
+    '<span aria-hidden="true">›</span>'+(ancestor?button(esc(ancestor.name),'ad-drill',crumbAttrs(ancestor))+'<span aria-hidden="true">›</span>':'')+
+    '<span aria-current="page" title="'+esc(parent.name)+'">'+esc(parent.name)+'</span></nav>':'';
+   const createLabel=level==='campaign'?'Criar campanha':level==='group'?'Criar conjunto':'Criar anúncio';
+   const actions=writable?'<div class="mt-manager-heading-actions">'+button('Atividade','ad-changes','aria-label="Atividade de campanhas"')+
+    button(campaignManager.icons.plus+'<span>'+createLabel+'</span>','ad-create','aria-haspopup="dialog"',true)+'</div>':
+    manager?'<div class="mt-manager-heading-actions">'+button('Permissões da conta','campaign-connections')+'</div>':'';
+   const selectionBar=writable?'<div class="mt-ad-selection-bar" hidden><strong data-ad-selection-count></strong><div>'+
+    button(campaignManager.icons.copy+'<span>Duplicar</span>','ad-duplicate','aria-haspopup="dialog"')+
+    button(campaignManager.icons.play+'<span>Ativar</span>','ad-bulk-active','aria-haspopup="dialog"')+
+    button(campaignManager.icons.pause+'<span>Pausar</span>','ad-bulk-pause','aria-haspopup="dialog"')+
+    button('Limpar','ad-selection-clear','aria-label="Limpar seleção"')+'</div></div>':'';
    const widths=customized?cols.map(column=>campaignColumns.geometry(layout,column)):[];
-   const tableWidth=widths.reduce((width,size)=>width+size,0);
-   const colgroup=customized?'<colgroup>'+widths.map(size=>'<col style="width:'+size+'px">').join('')+'</colgroup>':'';
+   const tableWidth=widths.reduce((width,size)=>width+size,writable?42:0);
+   const colgroup=customized?'<colgroup>'+(writable?'<col style="width:42px">':'')+widths.map(size=>'<col style="width:'+size+'px">').join('')+'</colgroup>':'';
+   const selectionHeader=writable?'<th class="mt-ad-selection-cell" scope="col"><input type="checkbox" data-ad-selection-all aria-label="Selecionar todos os itens visíveis" '+(eligible.length?'':'disabled')+'></th>':'';
+   const selectionCell=row=>writable?'<td class="mt-ad-selection-cell">'+(eligibleIds.has(adKey(row))?
+    '<input type="checkbox" data-ad-selection="'+esc(adKey(row))+'" aria-label="'+esc('Selecionar '+row.name)+'" '+(view.checked.has(adKey(row))?'checked':'')+'>':'')+'</td>':'';
    const header=(column,index)=>{
     const {key,label}=column;
     const sortLabel=sort===key?(direction==='asc'?'ascending':'descending'):'none';
     const control=key==='status'&&!customized?esc(label):'<button type="button" data-action="ad-sort" data-sort="'+esc(key)+'" title="'+esc(column.description||label)+'">'+esc(label)+' <span aria-hidden="true">'+(sort===key?(direction==='asc'?'↑':'↓'):'↕')+'</span></button>';
-    const resizer=customized?'<span role="separator" tabindex="0" aria-orientation="vertical" aria-label="Largura da coluna '+esc(label)+'" aria-valuemin="'+campaignColumns.minWidth+'" aria-valuemax="'+campaignColumns.maxWidth+'" aria-valuenow="'+widths[index]+'" class="mt-column-resize" data-column-resize="'+esc(key)+'" data-column-index="'+index+'"></span>':'';
+    const resizer=customized?'<span role="separator" tabindex="0" aria-orientation="vertical" aria-label="Largura da coluna '+esc(label)+'" aria-valuemin="'+campaignColumns.minWidth+'" aria-valuemax="'+campaignColumns.maxWidth+'" aria-valuenow="'+widths[index]+'" class="mt-column-resize" data-column-resize="'+esc(key)+'" data-column-index="'+(index+(writable?1:0))+'"></span>':'';
     return '<th scope="col" data-ad-column="'+esc(key)+'" aria-sort="'+sortLabel+'">'+control+resizer+'</th>';
    };
    const cell=(row,column)=>{
@@ -469,20 +571,20 @@
     return '<td role="cell" data-ad-column="'+esc(key)+'" data-label="'+esc(label)+'" title="'+esc(value.text+(value.detail?' · '+value.detail:''))+'">'+esc(value.text)+(value.detail?'<small>'+esc(value.detail)+'</small>':'')+'</td>';
    };
    return '<section class="mt-platform-group mt-platform-'+p+' mt-ad-manager" data-platform="'+p+'">'+
-    '<header class="mt-platform-heading">'+heading+'<span class="mt-platform-count">'+entries.length+' '+countLabel.toLowerCase()+'</span></header>'+
-    '<div class="mt-platform-tools">'+tabs+filters+columnsButton+breadcrumb+'</div>'+
+    '<header class="mt-platform-heading">'+heading+'<span class="mt-platform-count">'+entries.length+' '+countLabel.toLowerCase()+'</span>'+actions+'</header>'+
+    '<div class="mt-platform-tools">'+tabs+filters+columnsButton+breadcrumb+'</div>'+selectionBar+
     (reportUnavailable?'<p class="mt-column-report-status" role="status">Usando os dados da última sincronização da Meta.</p>':'')+
     (entries.length?'<div class="mt-ad-table-scroll" tabindex="0" role="region" aria-label="'+plural+' · '+brand.name(p)+'">'+
-    '<table class="mt-ad-table'+(customized?' mt-ad-custom-columns':'')+'" role="table" data-mobile-table="scroll"'+
-     (customized?' style="width:'+tableWidth+'px;min-width:'+tableWidth+'px"':'')+'>'+colgroup+'<thead role="rowgroup"><tr role="row">'+cols.map(header).join('')+
-    '</tr></thead><tbody role="rowgroup">'+entries.map(row=>'<tr role="row" class="mt-ad-row">'+cols.map(column=>cell(row,column)).join('')+'</tr>').join('')+
-    '</tbody><tfoot role="rowgroup"><tr role="row">'+cols.map(column=>column.key==='name'?'<th scope="row" data-ad-column="name" title="Totais das linhas filtradas, com valores monetários na moeda da conta.">Total · '+entries.length+'</th>':
+    '<table class="mt-ad-table'+(customized?' mt-ad-custom-columns':'')+(writable?' mt-ad-with-selection':'')+'" role="table" data-mobile-table="scroll"'+
+     (customized?' style="width:'+tableWidth+'px;min-width:'+tableWidth+'px"':'')+'>'+colgroup+'<thead role="rowgroup"><tr role="row">'+selectionHeader+cols.map(header).join('')+
+    '</tr></thead><tbody role="rowgroup">'+entries.map(row=>'<tr role="row" class="mt-ad-row" data-campaign-row>'+selectionCell(row)+cols.map(column=>cell(row,column)).join('')+'</tr>').join('')+
+    '</tbody><tfoot role="rowgroup"><tr role="row">'+(writable?'<td class="mt-ad-selection-cell"></td>':'')+cols.map(column=>column.key==='name'?'<th scope="row" data-ad-column="name" title="Totais das linhas filtradas, com valores monetários na moeda da conta.">Total · '+entries.length+'</th>':
      '<td role="cell" data-ad-column="'+esc(column.key)+'" data-label="'+esc(column.label)+'">'+(column.key==='status'?'':formatTotal(column))+'</td>').join('')+
     '</tr></tfoot></table></div>':'<p class="mt-platform-empty">Nenhum resultado para os filtros selecionados.</p>')+'</section>';
   }))).join('');
   const compact=!observer();
   return '<div class="filters mt-ad-filters'+(compact?' mt-compact-filters':'')+'">'+(compact?'<span data-tracking-toolbar></span>':'')+
-    '<label class="search"><input id="tracking-search" type="search" aria-label="Pesquisar campanha, conjunto ou anúncio" value="'+esc(state.search)+'" placeholder="Pesquisar campanha, conjunto ou anúncio"></label>'+
+    '<form class="search mt-campaign-search" role="search" autocomplete="off"><input id="tracking-search" name="campaign-query" type="search" inputmode="search" autocomplete="off" spellcheck="false" autocapitalize="none" data-lpignore="true" data-1p-ignore data-bwignore aria-label="Pesquisar campanha, conjunto ou anúncio" value="'+esc(state.search)+'" placeholder="Pesquisar campanha, conjunto ou anúncio"></form>'+
     (compact?(canManage?'<div class="mt-filter-actions">'+connections.campaignControl(connected)+'</div>':''):button('Aplicar','filter'))+
     '</div>'+groups;
  }
@@ -561,14 +663,38 @@
   const d=await api(observer()?'/admin/order':'/order',null,{id,workspace_id:workspaceId}),o=d.order,a=d.attribution||{};
   const dt=value=>value?new Date(value).toLocaleString('pt-BR',{timeZone:workspaces.find(w=>w.id===o.workspace_id)?.timezone||'America/Sao_Paulo',dateStyle:'short',timeStyle:'short'}):'Ainda não recebida';
   const money=n=>n==null?'Indisponível':new Intl.NumberFormat('pt-BR',{style:'currency',currency:o.currency}).format(Number(n)/10**o.amount_scale);
-  modal('Pedido '+o.external_id,'<div class="mt-order-detail">'+pill(o.status)+'<dl class="detail-grid">'+Object.entries({'Checkout':o.provider,'Pagamento':o.payment_method==='CREDIT_CARD'?'Cartão'+(o.installments?' · '+o.installments+'×':''):o.payment_method==='PIX'?'Pix':o.payment_method||'Indisponível','Bruto':money(o.gross_minor),'Receita do usuário':money(o.recipient_minor),'Devolvido':money(o.refund_minor),'Comprador':o.buyer_name||'Indisponível','E-mail':o.buyer_email||'Indisponível','Telefone':o.buyer_phone||'Indisponível','Criado':dt(o.created_at),'Aprovado':dt(o.approved_at),'Origem':a.channel||'Não atribuído','Evidência':a.evidence||'Indisponível','Anúncio':a.ad_id||'Sem anúncio validado','Confiança':a.confidence||'Baixa'}).map(([k,v])=>'<div><dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+(o.money_components?.manual_fees?'<p class="mt-cost-explanation">A loja informou o valor bruto. O resultado é estimado com as taxas e os custos cadastrados na sua conta.</p>':'')+'<h3>Itens</h3>'+table(['Produto','Quantidade','Total da linha'],d.items.map(i=>'<tr><td>'+esc(i.name)+'</td><td>'+i.quantity+'</td><td>'+money(i.amount_minor)+'</td></tr>'))+'<h3>Origem da venda</h3><p>'+esc(a.channel==='unattributed'?'Não atribuído':a.channel||'Não informado')+' · '+esc(a.utm_campaign||'Sem campanha informada')+'</p><h3>Histórico auditável</h3><ul class="timeline">'+d.history.map(e=>'<li>'+dt(e.occurred_at)+'<strong>'+esc(statusLabel[e.status])+' · '+esc(e.processing)+'</strong><small>'+esc(e.reason||e.event_key)+'</small></li>').join('')+'</ul></div>');
+  const origin=brand.source(a.channel);
+  const evidence={click_id:'Clique registrado no site',platform_click_id:'Identificador de clique da plataforma',
+   checkout_metadata:'Parâmetros recebidos do checkout',referrer:'Site de referência'}[a.evidence];
+  const originDetails={Origem:origin,Evidência:a.channel&&a.channel!=='unattributed'&&evidence||'Sem dados de origem',
+   Campanha:a.frozen_touch?.utm_campaign||'Indisponível',Anúncio:a.ad_id||'Indisponível'};
+  const details={Checkout:brand.name(o.provider),Pagamento:paymentLabel(o.payment_method)+(o.installments&&o.payment_method==='CREDIT_CARD'?' · '+o.installments+'×':''),
+   Bruto:money(o.gross_minor),'Receita do usuário':money(o.recipient_minor),Devolvido:money(o.refund_minor),
+   Comprador:o.buyer_name||'Indisponível','E-mail':o.buyer_email||'Indisponível',Telefone:o.buyer_phone||'Indisponível',Criado:dt(o.created_at),Aprovado:dt(o.approved_at)};
+  const grid=values=>'<dl class="detail-grid">'+Object.entries(values).map(([key,value])=>'<div><dt>'+esc(key)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>';
+  modal('Pedido '+o.external_id,'<div class="mt-order-detail">'+pill(o.status)+grid(details)+
+   (o.money_components?.manual_fees?'<p class="mt-cost-explanation">A loja informou o valor bruto. O resultado é estimado com as taxas e os custos cadastrados na sua conta.</p>':'')+
+   '<h3>Itens</h3>'+table(['Produto','Quantidade','Total da linha'],d.items.map(i=>'<tr><td>'+esc(i.name)+'</td><td>'+i.quantity+'</td><td>'+money(i.amount_minor)+'</td></tr>'))+
+   '<h3>Origem da venda</h3>'+grid(originDetails)+'<h3>Histórico auditável</h3><ul class="timeline">'+d.history.map(e=>
+    '<li>'+dt(e.occurred_at)+'<strong>'+esc(statusLabel[e.status])+' · '+esc(e.processing)+'</strong><small>'+esc(e.reason||e.event_key)+'</small></li>').join('')+'</ul></div>');
  }
  async function customerDetail(id){
   const d=await api('/customer',null,{id});modal(d.customer.name||'Comprador','<p>'+esc(d.customer.email||'E-mail não informado')+' · '+esc(d.customer.phone||'Telefone não informado')+'</p>'+table(['Pedido','Status','Moeda','Total',''],d.orders.map(o=>'<tr><td>'+esc(o.external_id)+'</td><td>'+pill(o.status)+'</td><td>'+esc(o.currency)+'</td><td>'+esc(Number(o.gross_minor)/10**o.amount_scale)+'</td><td>'+button('Abrir','order','data-id="'+esc(o.id)+'"')+'</td></tr>'))+'<p class="small">Até 25 compras recentes. Identidade canônica '+esc(d.customer.provider)+' / '+esc(d.customer.external_id)+'.</p>');
  }
  async function sitesForm(){
   const sites=await api('/sites');
-  modal('Script próprio e UTMs','<form data-form="site" class="form-grid"><label>Domínio do seu site<input name="domain" value="'+esc(location.hostname)+'" required></label><label>Domínios dos checkouts (vírgula)<input name="checkout_domains" value="pay.kiwify.com.br,pay.hotmart.com"></label><button class="primary wide">Cadastrar domínio</button></form>'+sites.map(s=>'<h3>'+esc(s.domain)+'</h3><pre class="code">'+esc('<script src="'+location.origin+'/magemind-collect-v1.js" data-endpoint="'+location.origin+cfg.apiBase+'/collect" data-site="'+s.public_key+'" data-checkouts="'+s.checkout_domains.join(',')+'" data-consent="denied"></script>')+'</pre><p class="small">Conceda consentimento pela API MagemindCollect.consent(true). Sem consentimento, nenhuma persistência ou envio ocorre.</p>').join('')+'<h3>Meta Ads</h3><pre class="code">utm_source=meta&amp;utm_medium=paid_social&amp;utm_campaign={{campaign.id}}&amp;utm_term={{adset.id}}&amp;utm_content={{ad.id}}</pre><h3>Google Ads</h3><pre class="code">utm_source=google&amp;utm_medium=cpc&amp;utm_campaign={campaignid}&amp;utm_term={adgroupid}&amp;utm_content={creative}</pre><p class="small">A ponte de click_id usa sck apenas se vazio e preserva valores legados. Confirme a devolução desse campo pelo checkout. Macros indisponíveis em um formato não são inventadas.</p>');
+  const endpoint=cfg.collectUrl||new URL(cfg.apiBase+'/collect',location.origin).href;
+  const templates=[
+   ['Meta Ads','utm_source={{site_source_name}}&utm_medium=paid_social&utm_campaign={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}'],
+   ['Google Ads','utm_source=google&utm_medium=cpc&utm_campaign={campaignid}&utm_term={adgroupid}&utm_content={creative}'],
+   ['TikTok Ads','utm_source=tiktok&utm_medium=paid_social&utm_campaign=__CAMPAIGN_ID__&utm_term=__AID__&utm_content=__CID__'],
+   ['Taboola','utm_source=taboola&utm_medium=native']
+  ];
+  modal('Origem das vendas','<div class="mt-manager-dialog"><p>Use os parâmetros na URL do anúncio e preserve-os até o checkout. Para acompanhar visitas em uma página própria, adicione o script depois de cadastrar o domínio.</p>'+
+   '<form data-form="site" class="form-grid" autocomplete="off"><label>Domínio do seu site<input name="domain" placeholder="www.sualoja.com.br" required></label><label>Domínios dos checkouts<input name="checkout_domains" placeholder="Separe os domínios por vírgulas"></label><button type="submit" class="primary wide">Cadastrar domínio</button></form>'+
+   sites.map(site=>'<h3>'+esc(site.domain)+'</h3><pre class="code">'+esc('<script src="'+location.origin+'/magemind-collect-v1.js" data-endpoint="'+endpoint+'" data-site="'+site.public_key+'" data-checkouts="'+site.checkout_domains.join(',')+'" data-consent="denied"></script>')+
+    '</pre><p>Após a autorização no seu gerenciador de consentimento, chame <code>MagemindCollect.consent(true)</code>.</p>').join('')+
+   templates.map(([name,template])=>'<h3>'+esc(name)+'</h3><pre class="code">'+esc(template)+'</pre>').join('')+'</div>');
  }
  async function configureFee(integration,finish){
   const rules=await api('/costs');
@@ -687,7 +813,7 @@
   void render();
  });
  async function action(name,el){
-  if(observer()){if(name==='meta-platform')return connections.platform();if(name.startsWith('admin-'))return window.MagemindTrackingAdmin.action(name,el);if(!['filter','refresh','prev','next','ad-level','ad-sort','ad-drill','ad-clear','ad-detail','ad-columns','dialog-close','welcome-close'].includes(name))throw new Error('Este painel permite apenas visualizar as operações.');}
+  if(observer()){if(name==='meta-platform')return connections.platform();if(name.startsWith('admin-'))return window.MagemindTrackingAdmin.action(name,el);if(!['filter','refresh','prev','next','ad-level','ad-sort','ad-drill','ad-root','ad-detail','ad-columns','dialog-close','welcome-close'].includes(name))throw new Error('Este painel permite apenas visualizar as operações.');}
   if(name.startsWith('catalog-'))return catalog.action(name,el,catalogContext());
   if(name.startsWith('campaign-')){
    if(!['owner','admin'].includes(workspace()?.role))throw new Error('Somente os responsáveis pela operação podem gerenciar as conexões.');
@@ -745,6 +871,20 @@
   if(name==='customer')return customerDetail(el.dataset.id);
   const platform=el.dataset.provider||el.closest('[data-platform]')?.dataset.platform;
   if(name==='ad-detail')return adDetail(platform,el.dataset.account,el.dataset.entity);
+  if(['ad-create','ad-duplicate','ad-changes','ad-bulk-active','ad-bulk-pause','ad-selection-clear'].includes(name)){
+   if(!canManageAds()||!campaignManager)throw new Error('A operação permite apenas visualização.');
+   const view=campaignView('meta'),scope=adManagerScope(view);
+   if(name==='ad-create')return campaignManager.createForm(scope);
+   if(name==='ad-changes')return campaignManager.changes(scope);
+   if(name==='ad-selection-clear'){
+    view.checked.clear();return syncAdSelection(el.closest('[data-platform]'));
+   }
+   const rows=selectedAds(view);
+   if(!rows.length)return;
+   if(name==='ad-duplicate')return campaignManager.duplicateForm(scope,rows);
+   const target=name==='ad-bulk-active'?'ACTIVE':'PAUSED';
+   return campaignManager.statusForm(scope,rows.filter(row=>row.status!==target),target);
+  }
   if(name==='ad-columns'&&platform==='meta'&&campaignColumns?.desktop.matches){
    const view=campaignView(platform);
    if(!view.columnRegistry)return;
@@ -755,7 +895,7 @@
    });
   }
   if(name==='dialog-close')return $('tracking-dialog').close();
-  if(platform&&['ad-level','ad-sort','ad-drill','ad-clear'].includes(name)){
+  if(platform&&['ad-level','ad-sort','ad-drill','ad-root'].includes(name)){
    const view=campaignView(platform);
    if(name==='ad-sort'){
     view.direction=view.sort===el.dataset.sort&&view.direction==='desc'?'asc':'desc';
@@ -764,18 +904,23 @@
     view.account=el.dataset.account;
     view.parent=el.dataset.entity;
     view.level=el.dataset.level==='campaign'?'group':'ad';
-    state.search='';
-    $('tracking-dialog').close();
+    view.checked.clear();view.delivery='';state.search='';
+    if($('tracking-dialog').open)$('tracking-dialog').close();
    }else{
-    view.parent='';view.account='';
-    if(name==='ad-level')view.level=el.dataset.level;
+    const level=name==='ad-root'?'campaign':el.dataset.level;
+    if(level===view.level&&name==='ad-level')return;
+    const parent=view.nodes.find(row=>row.account_id===view.account&&row.entity_id===view.parent);
+    if(level==='group'&&parent?.level==='group')view.parent=parent.parent_id||'';
+    if(level==='campaign'){view.parent='';view.account='';}
+    view.checked.clear();view.level=level;
    }
    return render();
   }
   if(name==='ad-status'){
    const w=state.workspace;
    try{
-    await api('/ad-status',{provider:el.dataset.provider,account_id:el.dataset.account,entity_id:el.dataset.entity,status:el.dataset.status,revision:Number(el.dataset.revision)});
+    await setAdRowStatus({provider:el.dataset.provider,account_id:el.dataset.account,entity_id:el.dataset.entity,revision:el.dataset.revision},el.dataset.status);
+    metaReports.clear();
     toast(el.dataset.status==='ACTIVE'?'Veiculação ativada.':'Veiculação pausada.');
     if(el.closest('.mt-ad-detail')&&$('tracking-dialog').open&&state.tab==='ads'&&state.workspace===w){
      await adDetail(el.dataset.provider,el.dataset.account,el.dataset.entity);
@@ -784,7 +929,7 @@
    }catch(error){
     if(state.tab==='ads'&&state.workspace===w){
      await render();
-     if(error.code&&error.code!=='ad_status_conflict')return connections.hub(error.message,true);
+     if(['meta_read_denied','meta_manage_denied','meta_platform_readonly','meta_confirmation_required','token_revoked'].includes(error.code))return connections.hub(error.message,true);
     }
     throw error;
    }
@@ -798,7 +943,7 @@
   if(name==='export'){
    if(state.tab!=='orders'||!setup?.checkout_ready)return;
    if(window.MagemindTrackingBackend){
-    const data=await api('/export',null,{search:state.search,status:state.status,provider:state.provider,channel:state.channel,payment:state.payment});
+    const data=await api('/export',null,orderQuery());
     const cell=v=>'"'+String(/^[\s]*[=+@-]/.test(String(v??''))?"'"+v:v??'').replaceAll('"','""')+'"';
     const csv=[['pedido','status','comprador','email','moeda','valor_unidades_menores','origem'],...data.rows.map(x=>[x.external_id,x.status,x.buyer_name,x.buyer_email,x.currency,x.gross_minor,x.channel])].map(row=>row.map(cell).join(',')).join('\r\n');
     const url=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='pedidos-pagina-'+state.page+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return;
@@ -809,7 +954,10 @@
  document.addEventListener('click',async e=>{
   if(!e.target.closest('.mt-root,.mobile-tracking-action'))return;
   const tab=e.target.closest('[data-tab]');if(tab){state.tab=tab.dataset.tab;state.page=1;return render();}
-  const target=e.target.closest('[data-action]');if(!target)return;
+  const direct=e.target.closest('[data-action]');
+  const target=direct||(!e.target.closest('button,input,a,label,select,[data-column-resize]')?
+   e.target.closest('[data-campaign-row]')?.querySelector('.mt-ad-name [data-action]'):null);
+  if(!target)return;
   if(!await ready())return;
   target.disabled=true;try{await action(target.dataset.action,target);}catch(err){toast(err.message,'err');}finally{if(target.isConnected)target.disabled=false;}
  });
@@ -817,6 +965,7 @@
   const form=e.target.closest('.mt-root [data-form]');if(!form)return;e.preventDefault();const btn=form.querySelector('button[type=submit],button.primary');btn.disabled=true;
   try{
    const data=Object.fromEntries(new FormData(form)),type=form.dataset.form;
+   if(['meta-creation','meta-duplicate','meta-bulk-status'].includes(type))return await campaignManager.submit(form,type);
    if(type.startsWith('catalog-')){
     await catalog.submit(type,form,data,catalogContext());
     return;
@@ -892,6 +1041,10 @@
   return render();
  }
  function applyClientFilters(){applyFilters().catch(error=>toast(error.message,'err'));}
+ document.addEventListener('submit',event=>{
+  if(!event.target.matches('.mt-campaign-search'))return;
+  event.preventDefault();applyClientFilters();
+ });
  document.addEventListener('keydown',event=>{
   if(event.target.id!=='tracking-search'||event.key!=='Enter'||event.isComposing)return;
   event.preventDefault();applyClientFilters();
@@ -936,6 +1089,20 @@
   if(!$('tracking-dialog').open){adDetailRequest++;$('dialog-content').replaceChildren();costFlow=null;}
  });
  document.addEventListener('change',event=>{
+  const checkbox=event.target;
+  if(checkbox.matches('[data-ad-selection],[data-ad-selection-all]')&&state.tab==='ads'&&canManageAds()){
+   const section=checkbox.closest('[data-platform]'),view=campaignView(section.dataset.platform);
+   if(checkbox.matches('[data-ad-selection-all]')){
+    view.checked.clear();
+    if(checkbox.checked)for(const row of view.visible)if(selectAdRow(row,view))view.checked.add(adKey(row));
+   }else if(checkbox.checked)view.checked.add(checkbox.dataset.adSelection);
+   else view.checked.delete(checkbox.dataset.adSelection);
+   syncAdSelection(section);
+   return;
+  }
+  if(event.target.id==='orders-sort'&&state.tab==='orders'&&!observer()){
+   state.orderSort=event.target.value==='oldest'?'oldest':'newest';state.page=1;persist();void render();return;
+  }
   if(event.target.matches('.mt-compact-filters select[id^="filter-"]')){applyClientFilters();return;}
   const filter=event.target;
   if(state.tab!=='ads'||!filter.matches('.mt-ad-controls select'))return;

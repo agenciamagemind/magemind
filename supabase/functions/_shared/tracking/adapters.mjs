@@ -40,9 +40,25 @@ export async function refreshKiwify(c,fetcher=fetch){
  if(!r.access_token)throw new Error('Token Kiwify inválido');return {...c,access_token:r.access_token,token_expires_at:Date.now()+Number(r.expires_in||86400)*1000};
 }
 export async function metaEntities(c,account,fetcher=fetch){
- const out=[];for(const [endpoint,level,fields,parent] of [['campaigns','campaign','id,name,status',null],['adsets','group','id,name,status,campaign_id','campaign_id'],['ads','ad','id,name,status,adset_id','adset_id']]){
-  let after;do{const qs=new URLSearchParams({fields,limit:'100'});if(after)qs.set('after',after);const r=await providerFetch('https://graph.facebook.com/'+c.version+'/'+account+'/'+endpoint+'?'+qs,{headers:{Authorization:'Bearer '+c.access_token}},fetcher);out.push(...(r.data||[]).map(e=>({entity_id:e.id,level,name:e.name,parent_id:parent?e[parent]:null,status:e.status==='ACTIVE'?'ACTIVE':'PAUSED',provider_status:String(e.status||'UNKNOWN')})));after=r.paging?.next?r.paging?.cursors?.after:null;}while(after);
- }return out;
+ const entities=[];
+ for(const [edge,level,parent] of [['campaigns','campaign',null],['adsets','group','campaign_id'],['ads','ad','adset_id']]){
+  const fields=['id','name','configured_status','status',parent].filter(Boolean).join(',');
+  let after;
+  const cursors=new Set();
+  do{
+   const page=await metaRead(c,account+'/'+edge,{fields,limit:'100',...(after?{after}:{})},fetcher);
+   if(!Array.isArray(page.data))throw new Error('Invalid Meta entity page');
+   for(const node of page.data){
+    const configured=node.configured_status||node.status||'UNKNOWN';
+    entities.push({entity_id:String(node.id),level,name:node.name,parent_id:parent?node[parent]:null,
+     status:configured==='ACTIVE'?'ACTIVE':'PAUSED',provider_status:configured});
+   }
+   after=page.paging?.next&&page.paging?.cursors?.after;
+   if(after&&cursors.has(after))throw new Error('Repeated Meta entity cursor');
+   if(after)cursors.add(after);
+  }while(after);
+ }
+ return entities;
 }
 export function metaFailure(error, operation = 'read'){
  const code=Number(error?.providerCode),detail=String(error?.providerDetail||'');

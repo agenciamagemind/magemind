@@ -18,6 +18,24 @@ const cartpandaOrder = (fields = {}) => ({
 });
 const context = { manual_fees: true, receivedAt: '2026-10-02T06:08:00Z' };
 
+test('Cartpanda keeps checkout source signals from relative URLs, conversion summaries and the signed hint', async () => {
+  const {normalizeCartpanda,cartpandaWebhookAttribution}=await webhooks;
+  const order=cartpandaOrder({
+    landing_site:'/checkout?gclid=google-example&utm_source=',
+    conversion_summary:{utm:{utmSource:'TikTok',utmCampaign:'novembro'},parameters:[{key:'ttclid',value:'tiktok-example'}]},
+    referring_site:'https://www.tiktok.com/example',
+    note_attributes:[{name:'sck',value:'mm_12345678-abcd-4def-8080-123456789abc'},{name:'cpf',value:'ignored-test-value'}]
+  });
+  const event=normalizeCartpanda(order,{...context,eventId:'fixture-origin'});
+  assert.equal(event.tracking.utm_source,'TikTok');
+  assert.equal(event.tracking.ttclid,'tiktok-example');
+  assert.equal(event.tracking.gclid,'google-example');
+  assert.equal(event.tracking.referrer_source,'tiktok');
+  assert.equal(event.tracking.mm_click_id,'12345678-abcd-4def-8080-123456789abc');
+  assert.equal(event.tracking.cpf,undefined);
+  assert.equal(cartpandaWebhookAttribution({order}).tracking.utm_campaign,'novembro');
+});
+
 test('Cartpanda imports a real Appmax transaction with the legacy test flag', async () => {
   const { normalizeWebhook } = await webhooks;
   const event = await normalizeWebhook('cartpanda', { data: { order: cartpandaOrder() } }, context);

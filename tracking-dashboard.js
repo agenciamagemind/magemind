@@ -78,7 +78,7 @@
   draft=placed;
  }
  const paymentName=v=>({PIX:'Pix',CREDIT_CARD:'Cartão',CREDIT:'Cartão',DEBIT_CARD:'Débito',BOLETO:'Boleto',BANK_SLIP:'Boleto',WALLET:'Carteira digital',PAYPAL:'PayPal',OTHER:'Outros'}[String(v).toUpperCase()]||v||'Outros');
- const sourceName=v=>({meta:'Meta Ads',google:'Google Ads',tiktok:'TikTok Ads',unattributed:'Não atribuída',organic:'Orgânico'}[v]||v);
+ const sourceName=v=>ctx.brand.source(v);
  const ratio=(n,d)=>Number(d)>0?Number(n)/Number(d)*100:null;
  const pct=v=>v==null?'—':Number(v).toLocaleString('pt-BR',{maximumFractionDigits:1})+'%';
  const number=v=>Number(v||0).toLocaleString('pt-BR');

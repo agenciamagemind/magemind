@@ -6,10 +6,10 @@
  if(target.hostname==='tsawxmlfvnvepzgcztfc.supabase.co'&&(target.protocol!=='https:'||target.pathname!=='/functions/v1/tracking-webhook'||target.searchParams.get('provider')!=='collector'))return;
  const allowed=new Set((script.dataset.checkouts||'').split(',').filter(Boolean));
  const windowDays=Math.max(1,Math.min(90,Number(script.dataset.windowDays)||7));
- const fields=['utm_source','utm_medium','utm_campaign','utm_term','utm_content','campaign_id','adset_id','ad_id','gclid','gbraid','wbraid','fbclid'];
+ const fields=['utm_source','utm_medium','utm_campaign','utm_term','utm_content','campaign_id','adset_id','ad_id','gclid','gbraid','wbraid','fbclid','ttclid','tblci','ob_click_id','msclkid','twclid','li_fat_id','epik','ScCid','rdt_cid'];
  let consent=script.dataset.consent==='granted'?'granted':'denied',memory=null,seen=new Set(),firstCapture=true,stateKey='mm_tracking_v1_'+key;
  const uuid=()=>crypto.randomUUID();
- const hasSource=t=>Boolean(t?.utm_source&&t.utm_source!=='direct');
+ const hasSource=t=>Boolean(t?.utm_source&&t.utm_source.toLowerCase()!=='direct'||fields.slice(8).some(key=>t?.[key]));
  function store(){if(consent==='granted')try{localStorage.setItem(stateKey,JSON.stringify(memory));}catch{}}
  function capture(navigation=false){
   if(consent==='denied')return;

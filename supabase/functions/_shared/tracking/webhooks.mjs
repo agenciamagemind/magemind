@@ -1,5 +1,6 @@
 import {minor,SCALES,validateOrder,normalizeHotmart,paymentMethod,sha256,constantEqual} from './contracts.mjs';
 import {connector,webhookEndpoint} from './connectors.mjs';
+import {cartpandaTracking} from './traffic.mjs';
 export const canonicalJSON=value=>JSON.stringify(sort(value));
 function sort(v){return Array.isArray(v)?v.map(sort):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sort(v[k])])):v;}
 export async function verifyWebhook(provider,req,payload,secrets){
@@ -127,6 +128,11 @@ export function cartpandaWebhookNeedsConfirmation(payload) {
   /^[1-9][0-9]*$/.test(String(cartpandaOrder(payload).id ?? ''));
 }
 
+export function cartpandaWebhookAttribution(payload) {
+ const order=cartpandaOrder(payload);
+ return {orderId:String(order.id),tracking:cartpandaTracking(order)};
+}
+
 export function normalizeCartpanda(payload,c){
  const p=cartpandaOrder(payload),cur=currency(p.currency),gross=asMinor(p.unformatted_total_price)??decimal(p.total_price,cur);
  const label=String(p.status_id||'').toLowerCase().replaceAll('_',' ');
@@ -143,8 +149,7 @@ export function normalizeCartpanda(payload,c){
  // Store-owner gross is an explicit choice; gateway and product costs are
  // configured separately and the UI labels this result as an estimate.
  const net=c.manual_fees===true?gross:null;
- let tracking={};try{tracking=Object.fromEntries(new URL(p.landing_site).searchParams);}catch{}
- for(const a of Array.isArray(p.note_attributes)?p.note_attributes:[])if(a?.name&&a.value!=null)tracking[a.name]=a.value;
+ const tracking=cartpandaTracking(p);
  return validateOrder({...base(c,p.id,status,cur,gross),...times,recipient_revenue_minor:net,refunded_amount_minor:refund,recipient_refunded_minor:refund?net:null,
   customer:customer(p.customer?.id||p.customer_id||p.id,p.customer?.full_name||[p.customer?.first_name,p.customer?.last_name].filter(Boolean).join(' '),p.customer?.email||p.email,p.customer?.phone||p.phone,Boolean(p.customer?.id||p.customer_id)),items,tracking,payment_method:p.payment_type,installments:p.installments??p.no_of_installments??p.payment?.installments??p.payment_details?.installments,money_components:{...times.money_components,net_includes_gateway:false,manual_fees:c.manual_fees===true,item_amounts_allocated:true}});
 }

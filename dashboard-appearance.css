@@ -573,13 +573,15 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   #pg-campaigns .mt-root .mt-ad-filters > .search { grid-row: 2; }
   #pg-campaigns .mt-root .mt-ad-table tfoot :is(th,td) { background: transparent; }
   #pg-campaigns .mt-root .mt-ad-table-scroll:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
-  #pg-orders .mt-root .mt-order-filters { grid-template-columns: minmax(0,1.45fr) minmax(0,1fr); }
-  #pg-orders .mt-root .mt-order-filters #tracking-toolbar .mt-period-control { grid-column: 1; grid-row: 1; }
-  #pg-orders .mt-root .mt-order-filters > .app-filter-toggle { grid-column: 2; grid-row: 1; }
-  #pg-orders .mt-root .mt-order-filters > .search { grid-column: 1/-1; grid-row: 2; }
-  #pg-orders .mt-root .mt-order-filters #tracking-period-toggle { padding-inline: 9px; gap: 5px; }
-  #pg-orders .mt-root .mt-order-filters #tracking-period-toggle small { font-size: clamp(7px,2vw,9px); white-space: nowrap; }
-  #pg-orders .mt-root .mt-order-filters #tracking-period-toggle svg:first-child { width: 14px; }
+  #pg-orders .mt-root .mt-order-filters { grid-template-columns: repeat(2,minmax(0,1fr)) auto; }
+  #pg-orders .mt-root .mt-order-filters > .app-filter-toggle {
+    grid-column: 3; grid-row: 1; justify-content: center; gap: 6px;
+    min-width: 50px; padding-inline: 10px; border-radius: 999px;
+  }
+  #pg-orders .mt-root .mt-order-filters > .search { grid-column: 1/3; grid-row: 1; }
+  #pg-orders .mt-root .mt-order-filters > label:not(.search) { grid-column: span 1; }
+  #pg-orders .mt-root .mt-order-filters > label:nth-of-type(4) { grid-column: 1; }
+  #pg-orders .mt-root .mt-order-filters > .app-filter-toggle.has-active-filters { color: var(--accent); border-color: var(--accent-line); }
   #pg-orders .mt-root .panel-body:has(.mt-order-cards) { padding: 9px; }
   #pg-solutions .solution-custom-cta {
     position: static; grid-template-columns: minmax(0,1fr) auto;

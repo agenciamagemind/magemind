@@ -5,7 +5,43 @@ import webpush from 'npm:web-push@3.6.7';
 import {notificationPush} from '../_shared/tracking/notifications.mjs';
 import {fetchAdExchangeRates} from '../_shared/tracking/ad-exchange-rates.mjs';
 import {cartpandaOrders,cartpandaOrderSnapshot,cartpandaSyncDue} from '../_shared/tracking/cartpanda-orders.mjs';
+import {MetaInputError,metaCopyProgress,advanceMetaCopy} from '../_shared/tracking/meta-management.mjs';
 const rpc=async(db:any,name:string,args:any={})=>{const {data,error}=await db.rpc(name,args);if(error)throw error;return data;};
+async function finishMetaCopies(db:any,integration:any,date:Date){
+ const i=integration.id,g=integration.connection_generation;
+ const pending=await rpc(db,'tracking_meta_pending',{i,g});
+ if(!pending.length)return;
+ const {row,secrets}=await credential(db,i);
+ if(row.integration.connection_generation!==g)return;
+ const config={...secrets,version:secrets.version||env('TRACKING_META_VERSION')||'v25.0'};
+ for(const change of pending){
+  const finish=(s:string,p:any,m:string|null)=>rpc(db,'tracking_finish_meta_change',{i,g,r:change.request_id,s,p,m});
+  if(change.result.copy_plan){
+   if(!await rpc(db,'tracking_claim_meta_copy',{i,g,r:change.request_id,x:change.updated_at}))continue;
+   try{
+    const progress=await advanceMetaCopy(config,integration.account_id,change.result);
+    await finish(progress.state,progress.result,progress.message||null);
+   }catch(error:any){
+    if(metaFailure(error,'write')==='rate_limit'){
+     await finish('pending',change.result,null);
+    }else{
+     const {copy_plan,...root}=change.result;
+     await finish('uncertain',root,'A estrutura foi criada pausada. Confira os itens já copiados antes de tentar de novo.');
+    }
+   }
+   continue;
+  }
+  try{
+   const result=await metaCopyProgress(config,change.result);
+   if(result)await finish('done',result,null);
+  }catch(error){
+   if(error instanceof MetaInputError)await finish('failed',null,error.message);
+   else if(+date-Date.parse(change.created_at)>6*3600000){
+    await finish('uncertain',null,'A Meta ainda não devolveu o resultado. Confira a lista antes de solicitar outra cópia.');
+   }
+  }
+ }
+}
 async function syncMetaAccount(db:any,integration:any,date:Date){
  const i=integration.id,g=integration.connection_generation;
  const claim=await rpc(db,'tracking_claim_meta_sync',{i,g});
@@ -69,8 +105,10 @@ async function reconcileCartpanda(db:any, integration:any, secrets:any, date:Dat
   if(!event)continue;
   const lastEvent=existing.get(event.order_id);
   const eventTime=Date.parse(event.occurred_at);
-  if(lastEvent&&(eventTime<lastEvent.at||(eventTime===lastEvent.at&&event.status===lastEvent.status)))continue;
-  const receipt=await rpc(db,'tracking_ingest',{i:integration.id,e:event,h:event.reconciliation_hash,p_historical:true});
+  const newAttribution=Boolean(Object.keys(event.tracking).length);
+  if(lastEvent&&(eventTime<lastEvent.at||(eventTime===lastEvent.at&&event.status===lastEvent.status))&&!newAttribution)continue;
+  const liveRecovery=event.status==='paid'&&Number.isFinite(previous)&&Date.parse(event.approved_at)>=since;
+  const receipt=await rpc(db,'tracking_ingest',{i:integration.id,e:{...event,reconciliation_live:liveRecovery},h:event.reconciliation_hash,p_historical:true});
   try{await rpc(db,'tracking_process_receipt',{r:receipt});}
   catch{console.warn('tracking-cartpanda: receipt queued for retry',integration.id);}
  }
@@ -125,11 +163,17 @@ Deno.serve(async(req)=>{
      if(!privateKey||!publicKey)throw new Error('vapid_missing');
      const members=await db.from('tracking_members').select('user_id').eq('workspace_id',d.workspace_id).eq('user_id',d.user_id).maybeSingle();if(!members.data)throw new Error('membership_revoked');
      webpush.setVapidDetails(subject,publicKey,privateKey);
+     let accepted=0,failed=false;
+     const payload=JSON.stringify(notificationPush(d,env('TRACKING_FRONTEND_ORIGIN')));
      for(const s of d.subscriptions){
-      if(!['fcm.googleapis.com','updates.push.services.mozilla.com','web.push.apple.com'].includes(new URL(s.endpoint).hostname))throw new Error('push_host_not_allowlisted');
-      try{await webpush.sendNotification({endpoint:s.endpoint,keys:{p256dh:s.p256dh,auth:s.auth}},JSON.stringify(notificationPush(d,env('TRACKING_FRONTEND_ORIGIN'))),{TTL:3600});}
-      catch(error){if([404,410].includes(error.statusCode))await rpc(db,'tracking_internal_expire_push',{i:s.id});else throw error;}
+      let endpoint;
+      try{endpoint=new URL(s.endpoint);}catch{continue;}
+      if(endpoint.protocol!=='https:'||!['fcm.googleapis.com','updates.push.services.mozilla.com','web.push.apple.com'].includes(endpoint.hostname))continue;
+      try{await webpush.sendNotification({endpoint:s.endpoint,keys:{p256dh:s.p256dh,auth:s.auth}},payload,{TTL:3600});accepted++;}
+      catch(error:any){if([404,410].includes(error.statusCode))await rpc(db,'tracking_internal_expire_push',{i:s.id});else failed=true;}
      }
+     if(failed)throw new Error('external_delivery_failed');
+     if(!accepted)throw new Error('no_push_subscription');
     }
     if(d.channel==='capi'){
      const dest=d.destination;const allowlist=env('TRACKING_AUTHORIZED_TEST_PIXELS').split(',').filter(Boolean);
@@ -138,7 +182,7 @@ Deno.serve(async(req)=>{
      await providerFetch('https://graph.facebook.com/'+env('TRACKING_META_VERSION')+'/'+dest.pixel_id+'/events',{method:'POST',headers:{Authorization:'Bearer '+secrets.access_token,'Content-Type':'application/json'},body:JSON.stringify(payload)});
     }
     await rpc(db,'tracking_delivery_result',{i:d.id,p_success:true,p_code:null});
-   }catch(error){await rpc(db,'tracking_delivery_result',{i:d.id,p_success:false,p_code:['vapid_missing','membership_revoked','test_pixel_not_authorized'].includes(error.message)?error.message:'external_delivery_failed'});}
+   }catch(error:any){await rpc(db,'tracking_delivery_result',{i:d.id,p_success:false,p_code:['vapid_missing','membership_revoked','test_pixel_not_authorized','no_push_subscription'].includes(error.message)?error.message:'external_delivery_failed'});}
   }
   const date=new Date(),to=date.toISOString().slice(0,10),from=new Date(+date-7*86400000).toISOString().slice(0,10);
   if(env('TRACKING_ALLOW_EXTERNAL_READS')==='true'){
@@ -147,6 +191,7 @@ Deno.serve(async(req)=>{
     const from=new Date(+date-(i.last_sync_at?6:89)*86400000).toISOString().slice(0,10);
     if(i.account_id.startsWith('oauth:'))continue;
     if(i.provider==='meta'){
+     try{await finishMetaCopies(db,i,date);}catch(error:any){console.error('tracking-meta-copies:',error?.code||'failure');}
      try{await syncMetaAccount(db,i,date);}
      catch(error:any){console.error('tracking-meta-sync:',error?.code||'failure');}
      continue;
