@@ -15,6 +15,7 @@ const sameAccountFields={
   audiences:['saved_audiences','id,name','Público']
 };
 const richPageFields='id,name,picture{url}';
+const pageNameFallback=id=>'Página · final '+id.slice(-6);
 const mediaTypes={'image/jpeg':'image','image/png':'image','video/mp4':'video','video/quicktime':'video'};
 export const mediaMaxBytes=20*1024*1024;
 export const imageMaxBytes=10*1024*1024;
@@ -36,7 +37,7 @@ function item(row,kind,fallback){
   const label=text(row.name||row.title||row.username||content)||fallback;
   const thumbnail=providerImage(row.url_128||row.thumbnail_url||row.picture?.data?.url||row.picture?.url||row.picture||
     row.full_picture||row.profile_picture_url||row.profile_pic||row.logo_url||(row.media_type!=='VIDEO'?row.media_url:null)||row.url);
-  return {id,label,thumbnail,detail:content&&content!==label?content:null,
+  return {id,label,thumbnail,detail:text(row.detail)||content&&content!==label&&content||null,
     kind:row.media_type||row.object_type||kind,date:text(row.timestamp||row.created_time,30)||null};
 }
 
@@ -62,24 +63,47 @@ async function creativeSources(config,account,after,fetcher){
 }
 
 const storyId=creative=>String(creative.object_story_id||creative.effective_object_story_id||'');
-const pageFrom=creative=>String(creative.object_story_spec?.page_id||creative.actor_id||storyId(creative).split('_')[0]||'');
+const storyPage=story=>/^(\d{1,40})_\d{1,40}$/.exec(story)?.[1];
+const pageFrom=creative=>String(creative.object_story_spec?.page_id||storyPage(storyId(creative))||creative.actor_id||'');
+
+async function lookupPageNames(config,ids,fetcher){
+  for(const fields of [richPageFields,'id,name']){
+    try{return await metaRead(config,'',{ids:ids.join(','),fields},fetcher);}
+    catch(error){if(!permissionError(error))throw error;}
+  }
+  return {};
+}
+
+function pageAsset(page){
+  const id=String(page.id||'');
+  return item({...page,detail:text(page.name)?null:page.detail||'Nome indisponível na autorização da Meta'},'pages',pageNameFallback(id));
+}
 
 async function pagesFromCreatives(config,account,after,fetcher){
   const sources=await creativeSources(config,account,after,fetcher);
   const pages=new Map();
   for(const creative of sources.data||[]){
     const id=pageFrom(creative);
-    if(!graphId.test(id)||!text(creative.name)||pages.has(id)||creative.status==='DELETED')continue;
-    pages.set(id,{id,name:'Página usada em '+text(creative.name,135)});
+    if(!graphId.test(id)||pages.has(id)||creative.status==='DELETED')continue;
+    const story=storyId(creative);
+    pages.set(id,{id,story:storyPage(story)===id?story:null,detail:text(creative.name,135)||null});
   }
   const ids=[...pages.keys()];
   if(ids.length){
+    const details=await lookupPageNames(config,ids,fetcher);
+    for(const id of ids)if(String(details[id]?.id)===id&&text(details[id]?.name))pages.set(id,details[id]);
+  }
+  const unresolved=[...pages.values()].filter(page=>!page.name&&page.story);
+  if(unresolved.length){
     try{
-      const details=await metaRead(config,'',{ids:ids.join(','),fields:richPageFields},fetcher);
-      for(const id of ids)if(text(details[id]?.name))pages.set(id,details[id]);
+      const posts=await metaRead(config,'',{ids:unresolved.map(page=>page.story).join(','),fields:'id,from{id,name,picture{url}}'},fetcher);
+      for(const page of unresolved){
+        const author=posts[page.story]?.from;
+        if(String(author?.id)===page.id&&text(author.name))pages.set(page.id,author);
+      }
     }catch(error){if(!permissionError(error))throw error;}
   }
-  const rows=[...pages.values()].map(row=>item(row,'pages','Página')).filter(Boolean);
+  const rows=[...pages.values()].map(pageAsset).filter(Boolean);
   const next=sources.paging?.next&&text(sources.paging.cursors?.after,1024);
   return {rows,next:next?'creative:'+next:null};
 }
@@ -245,11 +269,15 @@ export async function metaParentSettings(config,account,entity,level='campaign',
   }
   assertMetaItemAvailable(parent);
   if(group){
-    const page=String(parent.promoted_object?.page_id||'');
+    const pageId=String(parent.promoted_object?.page_id||'');
     const publisherPlatforms=metaPublisherPlatforms(parent);
     const includesInstagram=!publisherPlatforms.length||publisherPlatforms.includes('instagram');
-    const canRestrict=includesInstagram&&await canAdjustMetaAdSet(config,parent,fetcher).catch(()=>false);
-    return {destination_type:parent.destination_type,optimization_goal:parent.optimization_goal,page_id:graphId.test(page)?page:null,
+    const [canRestrict,names]=await Promise.all([
+      includesInstagram&&canAdjustMetaAdSet(config,parent,fetcher).catch(()=>false),
+      graphId.test(pageId)?lookupPageNames(config,[pageId],fetcher).catch(()=>({})):{}
+    ]);
+    const page=graphId.test(pageId)?pageAsset(String(names[pageId]?.id)===pageId?names[pageId]:{id:pageId}):null;
+    return {destination_type:parent.destination_type,optimization_goal:parent.optimization_goal,page_id:page?.id||null,page,
       publisher_platforms:publisherPlatforms,can_restrict_to_facebook:canRestrict};
   }
   return {objective:parent.objective,buying_type:parent.buying_type,has_budget:Number(parent.daily_budget||parent.lifetime_budget)>0,

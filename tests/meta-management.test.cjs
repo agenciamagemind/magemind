@@ -26,12 +26,13 @@ test('Meta creation keeps the campaign, set and ad paused and tags a new creativ
  const set=await metaCreate(config,account,metaCreateInput({level:'group',name:'Público BR',parent_id:campaign.id,countries:'BR',pixel_id:'701',budget_minor:1990}),fetcher);
  const ad=await metaCreate(config,account,metaCreateInput({level:'ad',name:'Criativo',parent_id:set.id,creative_type:'post',post_id:'50_297'}),fetcher);
  assert.deepEqual(requests.map(([path,body])=>[path,body.status]),[
-  ['act_200/campaigns','PAUSED'],['act_200/adsets','PAUSED'],['act_200/adcreatives',undefined],['act_200/ads','PAUSED']
+  ['act_200/campaigns','PAUSED'],['act_200/adsets','PAUSED'],['act_200/ads','PAUSED']
  ]);
  assert.equal(ad.parent,set.id);
  assert.deepEqual(JSON.parse(requests[1][1].promoted_object),{pixel_id:'701',custom_event_type:'PURCHASE'});
- assert.match(requests[2][1].url_tags,/utm_content=\{\{ad\.id\}\}/);
- assert.equal(JSON.parse(requests[3][1].creative).creative_id,'1003');
+ const creative=JSON.parse(requests[2][1].creative);
+ assert.match(creative.url_tags,/utm_content=\{\{ad\.id\}\}/);
+ assert.equal(creative.object_story_id,'50_297');
  await assert.rejects(metaCreate(config,'act_300',metaCreateInput({level:'ad',name:'Outro',parent_id:'1002',creative_id:'1003'}),fetcher),/não pertence à conta/);
 });
 
@@ -107,24 +108,65 @@ test('when Meta requires an actor for a Facebook-only ad, retry only with the id
   const url=new URL(input),path=url.pathname.replace('/v25.0/','');
   if(path==='1002')return json({id:'1002',account_id:'200',campaign_id:'1001',destination_type:'WEBSITE',targeting:{publisher_platforms:['facebook']}});
   if(path==='50')return json({id:matchingPage?'50':'51',connected_page_backed_instagram_account:{id:'440'}});
-  assert.equal(path,'act_200/ads');
+  if(path==='me/permissions')return json({data:[{permission:'ads_management',status:'granted'}]});
   const post=Object.fromEntries(init.body);
-  const spec=JSON.parse(post.creative).object_story_spec;
-  posts.push(spec);
   assert.deepEqual(JSON.parse(post.execution_options),['validate_only']);
+  if(path==='act_200/adcreatives')return Response.json({error:{code:200,error_subcode:1815199}},{status:400});
+  assert.equal(path,'act_200/ads');
+  const payload=JSON.parse(post.creative),spec=payload.object_story_spec;
+  posts.push(payload);
   if(spec.instagram_user_id==='440')return json({success:true});
   return Response.json({error:{code:200,error_subcode:1815199,message:'Instagram access denied'}},{status:400});
  };
  const ad=metaCreateInput({level:'ad',name:'Anúncio',parent_id:'1002',page_id:'50',facebook_only:true,creative_type:'image',
   image_hash:'12'.repeat(16),headline:'Oferta',cta:'LEARN_MORE',destination:'https://example.test'});
  assert.deepEqual(await metaCreate(config,account,ad,mock,{validateOnly:true}),{valid:true});
- assert.equal(posts.length,2);
- assert.equal(posts[0].instagram_user_id,undefined);
- assert.equal(posts[1].page_id,'50');
- assert.equal(posts[1].instagram_user_id,'440');
- matchingPage=false;
- await assert.rejects(metaCreate(config,account,ad,mock,{validateOnly:true}),error=>metaAssetWriteFailure(error)==='meta_instagram_access');
  assert.equal(posts.length,3);
+ assert.equal(posts[0].object_story_spec.instagram_user_id,undefined);
+ assert.equal(posts[1].actor_id,'50');
+ assert.equal(posts[1].object_story_spec.instagram_user_id,undefined);
+ assert.equal(posts[2].object_story_spec.page_id,'50');
+ assert.equal(posts[2].object_story_spec.instagram_user_id,'440');
+ matchingPage=false;
+ await assert.rejects(metaCreate(config,account,ad,mock,{validateOnly:true}),error=>metaAssetWriteFailure(error)==='meta_page_grant_missing');
+ assert.equal(posts.length,5);
+ assert.equal(posts[4].object_story_spec.instagram_user_id,undefined);
+});
+
+test('Meta edits only the chosen fields and rejects a replacement creative from another account', async () => {
+ const {metaEditInput,metaEditSettings,metaEdit}=await management;
+ const revision='f'.repeat(64);
+ const sent=[];
+ const mock=async(input,init)=>{
+  const path=new URL(input).pathname.replace('/v25.0/','');
+  if(init.method==='POST'){
+   sent.push([path,Object.fromEntries(init.body)]);
+   return json({success:true});
+  }
+  if(path==='1001')return json({id:path,account_id:'200',objective:'OUTCOME_SALES',name:'Campanha',lifetime_budget:'55000'});
+  if(path==='1002')return json({id:path,account_id:'200',campaign_id:'1001',name:'Conjunto',start_time:'2030-10-01T06:00:00-0300',daily_budget:'11000'});
+  if(path==='1003')return json({id:path,account_id:'200',adset_id:'1002',name:'Anúncio',creative:{id:'2200',name:'Imagem atual'}});
+  if(path==='2201')return json({id:path,account_id:'200',status:'ACTIVE'});
+  if(path==='2202')return json({id:path,account_id:'201',status:'ACTIVE'});
+  throw new Error('unexpected path '+path);
+ };
+ for(const [level,entity_id,changes] of [
+  ['campaign','1001',{name:'Venda',budget_minor:61000}],
+  ['group','1002',{end:'2030-10-02T09:00:00.000Z'}],
+  ['ad','1003',{creative_id:'2201'}]
+ ]){
+  const update=metaEditInput({level,entity_id,revision,...changes});
+  const settings=await metaEditSettings(config,account,update,mock);
+  assert.equal((await metaEdit(config,account,update,settings,mock)).id,entity_id);
+ }
+ const removed=metaEditInput({level:'ad',entity_id:'1003',revision,creative_id:'2202'});
+ await assert.rejects(metaEdit(config,account,removed,await metaEditSettings(config,account,removed,mock),mock),/criativo disponível nesta conta/);
+ await assert.rejects(metaEditSettings(config,'act_201',removed,mock),/não pertence à conta/);
+ assert.deepEqual(sent,[
+  ['1001',{name:'Venda',lifetime_budget:'61000'}],
+  ['1002',{end_time:'2030-10-02T09:00:00.000Z'}],
+  ['1003',{creative:'{"creative_id":"2201"}'}]
+ ]);
 });
 
 test('a large paused copy plans child sets and keeps asynchronous status scoped to the copy', async () => {

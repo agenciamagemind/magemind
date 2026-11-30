@@ -359,7 +359,7 @@
   const bar=section.querySelector('.mt-ad-selection-bar');
   bar.hidden=!rows.length;
   bar.querySelector('[data-ad-selection-count]').textContent=rows.length+(rows.length===1?' selecionado':' selecionados');
-  for(const [action,disabled] of [['ad-duplicate',!writable.length],['ad-bulk-active',!writable.some(row=>row.status!=='ACTIVE')],['ad-bulk-pause',!writable.some(row=>row.status!=='PAUSED')]]){
+  for(const [action,disabled] of [['ad-edit',rows.length!==1||writable.length!==1],['ad-duplicate',!writable.length],['ad-bulk-active',!writable.some(row=>row.status!=='ACTIVE')],['ad-bulk-pause',!writable.some(row=>row.status!=='PAUSED')]]){
    const button=bar.querySelector('[data-action="'+action+'"]');
    if(button)button.disabled=disabled;
   }
@@ -376,6 +376,12 @@
   modal,
   isCurrent:scope=>state.tab==='ads'&&state.workspace===scope.workspace,
   setStatus:setAdRowStatus,
+  minorInput,
+  scale,
+  async edited(scope){
+   metaReports.clear();await render();
+   toast('Alterações salvas na Meta.');
+  },
   async changed(scope,outcomes){
    for(const item of outcomes)if(['done','pending'].includes(item.state))scope.view.checked.delete(adKey(item.row));
    metaReports.clear();await render();
@@ -560,7 +566,7 @@
    view.visible=entries;
    const knownIds=new Set(view.nodes.map(adKey));
    for(const key of view.checked)if(!knownIds.has(key))view.checked.delete(key);
-   const countLabel=entries.length===1?singular:plural;
+   const countLabel=level==='group'&&p==='meta'?(entries.length===1?'conjunto de anúncios':'conjuntos de anúncios'):(entries.length===1?singular:plural).toLowerCase();
    const totals={};
    for(const key of ['checkout_purchases','impressions','clicks'])totals[key]=entries.every(row=>row[key]==null)?null:entries.reduce((sum,row)=>sum+Number(row[key]??0),0);
    const totalsByCurrency=new Map();
@@ -593,9 +599,9 @@
    const breadcrumb=parent?'<nav class="mt-ad-breadcrumb" aria-label="Hierarquia de anúncios">'+button('Campanhas','ad-root')+
     '<span aria-hidden="true">›</span>'+(ancestor?button(esc(ancestor.name),'ad-drill',crumbAttrs(ancestor))+'<span aria-hidden="true">›</span>':'')+
     '<span aria-current="page" title="'+esc(parent.name)+'">'+esc(parent.name)+'</span></nav>':'';
-   const actions=writable?'<div class="mt-manager-heading-actions">'+button('Atividade','ad-changes','aria-label="Atividade de campanhas"')+'</div>':
-    manager?'<div class="mt-manager-heading-actions">'+button('Permissões da conta','campaign-connections')+'</div>':'';
+   const actions=manager&&!writable?'<div class="mt-manager-heading-actions">'+button('Permissões da conta','campaign-connections')+'</div>':'';
    const selectionBar='<div class="mt-ad-selection-bar" hidden><strong data-ad-selection-count></strong><div>'+(writable?
+    button(campaignManager.icons.edit+'<span>Editar</span>','ad-edit','aria-haspopup="dialog" title="Editar o item selecionado"')+
     button(campaignManager.icons.copy+'<span>Duplicar</span>','ad-duplicate','aria-haspopup="dialog"')+
     button(campaignManager.icons.play+'<span>Ativar</span>','ad-bulk-active','aria-haspopup="dialog"')+
     button(campaignManager.icons.pause+'<span>Pausar</span>','ad-bulk-pause','aria-haspopup="dialog"'):'')+
@@ -624,7 +630,7 @@
     return '<td role="cell" data-ad-column="'+esc(key)+'" data-label="'+esc(label)+'" title="'+esc(value.text+(value.detail?' · '+value.detail:''))+'">'+esc(value.text)+(value.detail?'<small>'+esc(value.detail)+'</small>':'')+'</td>';
    };
    return '<section class="mt-platform-group mt-platform-'+p+' mt-ad-manager" data-platform="'+p+'">'+
-    '<header class="mt-platform-heading">'+heading+'<span class="mt-platform-count">'+entries.length+' '+countLabel.toLowerCase()+'</span>'+actions+'</header>'+
+    '<header class="mt-platform-heading">'+heading+actions+'<span class="mt-platform-count">'+entries.length.toLocaleString('pt-BR')+' '+countLabel+'</span></header>'+
     '<div class="mt-platform-tools">'+tabs+filters+columnsButton+breadcrumb+'</div>'+mobileSelection+selectionBar+
     (reportUnavailable?'<p class="mt-column-report-status" role="status">Usando os dados da última sincronização da Meta.</p>':'')+
     (entries.length?'<div class="mt-ad-table-scroll" tabindex="0" role="region" aria-label="'+plural+' · '+brand.name(p)+'">'+
@@ -923,7 +929,7 @@
   if(name==='ad-selection-clear'){
    campaignView(platform).checked.clear();return syncAdSelection(el.closest('[data-platform]'));
   }
-  if(['ad-create','ad-duplicate','ad-changes','ad-bulk-active','ad-bulk-pause'].includes(name)){
+  if(['ad-create','ad-edit','ad-duplicate','ad-changes','ad-bulk-active','ad-bulk-pause'].includes(name)){
    if(!canManageAds()||!campaignManager)throw new Error('A operação permite apenas visualização.');
    const view=campaignView('meta'),scope=adManagerScope(view);
    if(name==='ad-create'){
@@ -932,7 +938,8 @@
     return metaEditor.open(scope,adProviders,campaignConnections);
    }
    if(name==='ad-changes')return campaignManager.changes(scope);
-   const rows=selectedAds(view).filter(row=>writableAdRow(row,view));
+   const selected=selectedAds(view),rows=selected.filter(row=>writableAdRow(row,view));
+   if(name==='ad-edit')return selected.length===1&&rows.length===1?campaignManager.editForm(scope,rows[0]):undefined;
    if(!rows.length)return;
    if(name==='ad-duplicate')return campaignManager.duplicateForm(scope,rows);
    const target=name==='ad-bulk-active'?'ACTIVE':'PAUSED';
@@ -1018,7 +1025,7 @@
   const form=e.target.closest('.mt-root [data-form]');if(!form)return;e.preventDefault();const btn=form.querySelector('button[type=submit],button.primary');btn.disabled=true;
   try{
    const data=Object.fromEntries(new FormData(form)),type=form.dataset.form;
-   if(['meta-duplicate','meta-bulk-status'].includes(type))return await campaignManager.submit(form,type);
+   if(['meta-edit','meta-duplicate','meta-bulk-status'].includes(type))return await campaignManager.submit(form,type);
    if(type.startsWith('catalog-')){
     await catalog.submit(type,form,data,catalogContext());
     return;

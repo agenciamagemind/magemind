@@ -100,6 +100,7 @@ body.tracking-pilot .overlay.open .modal,body.tracking-pilot .overlay.open .moda
 .mt-root .mt-ad-manager .mt-platform-heading h2{font-size:13px;font-weight:600}
 .mt-root .mt-ad-manager .mt-platform-heading>.mt-brand-mark{width:28px;height:28px}
 .mt-root .mt-ad-manager .mt-platform-heading>span{color:var(--text3);font-size:11px}
+.mt-root .mt-ad-manager .mt-platform-heading>.mt-platform-count{margin-inline-start:auto;flex:none;font-variant-numeric:tabular-nums;white-space:nowrap}
 .mt-root .mt-ad-table-scroll{overflow:auto;max-height:65vh;overscroll-behavior-x:contain;scrollbar-width:thin;scrollbar-color:#454254 transparent}
 .mt-root .mt-ad-table{width:100%;min-width:1120px;border-collapse:separate;border-spacing:0;font-size:12px;font-variant-numeric:tabular-nums}
 .mt-root .mt-ad-table th,.mt-root .mt-ad-table td{padding:13px 16px;border-bottom:1px solid var(--border);white-space:nowrap;text-align:right;vertical-align:middle}
@@ -259,6 +260,9 @@ body.tracking-pilot .overlay.open .modal,body.tracking-pilot .overlay.open .moda
 .mt-root .mt-manager-subject{display:grid;gap:4px;padding:12px;border:1px solid var(--border2);border-radius:12px;background:var(--bg3)}
 .mt-root .mt-manager-subject strong{overflow-wrap:anywhere;font-size:14px}
 .mt-root .mt-manager-subject span{color:var(--text3);font-size:11px}
+.mt-root .mt-manager-edit-creative small{display:block;color:var(--text3);margin-top:6px}
+.mt-root .mt-manager-edit-creative small:empty{display:none}
+.mt-root .mt-manager-edit-creative button{margin-top:9px}
 .mt-root .mt-manager-check{display:flex;flex-direction:row;align-items:center;gap:8px;min-height:34px}
 .mt-root .mt-manager-check input{accent-color:var(--accent);width:17px;height:17px}
 .mt-root .mt-manager-footer{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:8px;border-top:1px solid var(--border);padding-top:12px}

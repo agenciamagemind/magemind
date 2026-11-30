@@ -22,11 +22,19 @@ const callsToAction = ['SHOP_NOW','LEARN_MORE','SIGN_UP','CONTACT_US','GET_OFFER
 const campaignTags = 'utm_source={{site_source_name}}&utm_medium=paid_social&utm_campaign={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}';
 const campaignFind = 'id,account_id,name,objective,status,daily_budget,lifetime_budget,special_ad_categories';
 const groupFind = 'id,account_id,name,campaign_id,status,configured_status,daily_budget,lifetime_budget,destination_type,optimization_goal,promoted_object,targeting';
+const editBase = 'id,account_id,name,status,configured_status';
+const editFields = {
+  campaign:editBase+',objective,daily_budget,lifetime_budget',
+  group:editBase+',campaign_id,daily_budget,lifetime_budget,start_time,end_time',
+  ad:editBase+',adset_id,creative{id,name}'
+};
 
 export class MetaInputError extends Error {}
 
 export function metaAssetWriteFailure(error) {
-  if(Number(error?.providerSubcode)===1815199)return 'meta_instagram_access';
+  if(Number(error?.providerSubcode)===1815199){
+    return error.pageGrantMissing?'meta_page_grant_missing':error.pageIdentityOnly?'meta_page_identity_denied':'meta_instagram_access';
+  }
   if(![10,100,200,283,294].includes(Number(error?.providerCode)))return null;
   const detail=[error.providerDetail,error.publicDetail].filter(Boolean).join(' ');
   if(/instagram/i.test(detail))return 'meta_instagram_access';
@@ -164,7 +172,8 @@ export function metaCreateInput(input) {
     if (typeof input.post_id !== 'string' || !/^\d{1,40}_\d{1,40}$/.test(input.post_id)) {
       throw new MetaInputError('Selecione uma publicação disponível da Página.');
     }
-    return {...base,parent,post_id:input.post_id,...placementSelection};
+    if(input.page_id&&input.post_id.split('_')[0]!==input.page_id)throw new MetaInputError('Selecione uma publicação da Página escolhida.');
+    return {...base,parent,post_id:input.post_id,...(instagram_user_id?{instagram_user_id}:{}),...placementSelection};
   }
   if(input.creative_type==='instagram_post'){
     if(!instagram_user_id)throw new MetaInputError('Selecione um perfil do Instagram.');
@@ -201,8 +210,10 @@ export function metaCopyInput(input) {
 }
 
 export async function metaManagementPost(config,path,fields,fetcher=fetch) {
-  const targetingUpdate=ids.test(path)&&Object.keys(fields).length===1&&Object.hasOwn(fields,'targeting');
-  if ((!targetingUpdate&&!/^(?:act_\d{1,24}\/(?:campaigns|adsets|ads|adcreatives|async_batch_requests)|\d{1,40}\/copies)$/.test(path)) ||
+  const keys=Object.keys(fields);
+  const targetingUpdate=keys.length===1&&keys[0]==='targeting';
+  const entityUpdate=ids.test(path)&&(targetingUpdate||keys.length>0&&keys.every(key=>['name','daily_budget','lifetime_budget','end_time','creative'].includes(key)));
+  if ((!entityUpdate&&!/^(?:act_\d{1,24}\/(?:campaigns|adsets|ads|adcreatives|async_batch_requests)|\d{1,40}\/copies)$/.test(path)) ||
       !/^v\d+\.\d+$/.test(config.version) || !config.access_token) throw new MetaInputError('A operação solicitada está indisponível.');
   const body = new URLSearchParams(Object.entries(fields).map(([key,value])=>[key,typeof value==='object'?JSON.stringify(value):String(value)]));
   const response = await fetcher('https://graph.facebook.com/'+config.version+'/'+path,
@@ -214,7 +225,7 @@ export async function metaManagementPost(config,path,fields,fetcher=fetch) {
   const err = new Error(response.status===429||[4,17,32,613,80000,80004].includes(code)?'rate_limit':
     code===190||response.status===401?'token_revoked':'meta_management_failed');
   err.providerCode=code;err.providerStatus=response.status;err.providerSubcode=Number(data?.error?.error_subcode||0);
-  err.providerStage=targetingUpdate?'placement':path.split('/').at(-1);
+  err.providerStage=targetingUpdate?'placement':entityUpdate?'edit':path.split('/').at(-1);
   const redact=value=>String(value||'').replaceAll(config.access_token,'[redacted]').replace(/(?:access_token|appsecret_proof)=[^&\s]+/gi,'[redacted]');
   err.providerDetail=redact(data?.error?.message).slice(0,240);
   err.publicDetail=redact(data?.error?.error_user_msg).slice(0,260);
@@ -246,28 +257,55 @@ async function useFacebookPlacements(config,account,adSet,fetcher){
   if(selected.length!==1||selected[0]!=='facebook')throw new MetaInputError('A Meta ainda está aplicando os posicionamentos. Valide novamente em instantes.');
 }
 
-function facebookPlacementsOnly(adSet){
-  const platforms=metaPublisherPlatforms(adSet);
-  return platforms.length===1&&platforms[0]==='facebook';
+async function pageBackedIdentity(config,page,fetcher){
+  const fields='id,connected_page_backed_instagram_account{id}';
+  const pick=node=>String(node?.id)===page&&ids.test(node.connected_page_backed_instagram_account?.id)?String(node.connected_page_backed_instagram_account.id):null;
+  const identity=pick(await metaRead(config,page,{fields},fetcher).catch(()=>null));
+  if(identity)return {id:identity};
+  const [pageNode,permissions]=await Promise.all([
+    metaRead(config,page,{fields:'id,access_token'},fetcher).catch(()=>null),
+    metaRead(config,'me/permissions',{limit:'100'},fetcher).catch(()=>null)
+  ]);
+  const grants=Array.isArray(permissions?.data)?permissions.data.filter(row=>row.status==='granted').map(row=>row.permission):null;
+  if(String(pageNode?.id)===page&&typeof pageNode.access_token==='string'&&pageNode.access_token){
+    const pageConfig={...config,access_token:pageNode.access_token};
+    const connected=pick(await metaRead(pageConfig,page,{fields},fetcher).catch(()=>null));
+    if(connected)return {id:connected};
+    const result=await metaRead(pageConfig,page+'/page_backed_instagram_accounts',{fields:'id',limit:'2'},fetcher).catch(()=>null);
+    const idsFromPage=[...new Set((Array.isArray(result?.data)?result.data:[]).map(row=>String(row.id)).filter(id=>ids.test(id)))];
+    if(idsFromPage.length===1&&!result.paging?.next)return {id:idsFromPage[0]};
+  }
+  return {grantMissing:Boolean(grants?.includes('ads_management')&&!grants.includes('pages_manage_ads'))};
 }
 
-async function postFacebookPageAd(config,account,fields,fetcher){
+async function postFacebookPageAd(config,account,fields,page,fetcher){
   const path=account+'/ads';
   try{return await metaManagementPost(config,path,fields,fetcher);}
   catch(error){
     if(Number(error?.providerSubcode)!==1815199||error.providerStatus>=500)throw error;
-    const story=fields.creative.object_story_spec,page=story.page_id;
-    const identity=await metaRead(config,page,{fields:'id,connected_page_backed_instagram_account{id}'},fetcher).catch(failure=>{
-      console.info('Meta Page-backed identity lookup',Number(failure?.providerCode||0),Number(failure?.providerSubcode||0));
-      return null;
-    });
-    const pageBacked=String(identity?.connected_page_backed_instagram_account?.id||'');
-    if(String(identity?.id)!==page||!ids.test(pageBacked)){
-      if(identity)console.info('Meta Page-backed identity unavailable');
-      throw error;
+    const request={...fields,creative:{...fields.creative,actor_id:page}};
+    try{return await metaManagementPost(config,path,request,fetcher);}
+    catch(retry){
+      if(retry.providerStatus>=500||Number(retry.providerSubcode)!==1815199&&Number(retry.providerCode)!==100)throw retry;
     }
-    const creative={...fields.creative,object_story_spec:{...story,instagram_user_id:pageBacked}};
-    return metaManagementPost(config,path,{...fields,creative},fetcher);
+    const identity=await pageBackedIdentity(config,page,fetcher);
+    if(identity.id){
+      const creative=request.creative.object_story_spec
+        ?{...request.creative,object_story_spec:{...request.creative.object_story_spec,instagram_user_id:identity.id}}
+        :{...request.creative,instagram_user_id:identity.id};
+      try{return await metaManagementPost(config,path,{...request,creative},fetcher);}
+      catch(retry){
+        if(Number(retry?.providerSubcode)!==1815199)throw retry;
+      }
+    }
+    error.pageIdentityOnly=true;
+    error.pageGrantMissing=identity.grantMissing===true;
+    if(fields.execution_options?.includes('validate_only')){
+      const result=await metaManagementPost(config,account+'/adcreatives',{...request.creative,execution_options:['validate_only']},fetcher)
+        .catch(failure=>({failed:true,code:Number(failure?.providerCode||0),subcode:Number(failure?.providerSubcode||0)}));
+      console.info('Meta Page creative validation',result.success===true,Number(result.code||0),Number(result.subcode||0),error.pageGrantMissing);
+    }
+    throw error;
   }
 }
 
@@ -280,9 +318,80 @@ async function ownedObject(config, account, entity, fields, fetcher) {
 
 export function assertMetaItemAvailable(node){
   const subject=node.campaign_id?'O conjunto de anúncios':node.adset_id?'O anúncio':'O item';
-  const status=node.configured_status||node.status;
-  if(status==='DELETED')throw new MetaInputError(subject+' foi excluído na Meta. Selecione outro item para continuar.');
-  if(status==='ARCHIVED')throw new MetaInputError(subject+' foi arquivado na Meta. Selecione outro item para continuar.');
+  const statuses=[node.configured_status,node.status];
+  if(statuses.includes('DELETED'))throw new MetaInputError(subject+' foi excluído na Meta. Selecione outro item para continuar.');
+  if(statuses.includes('ARCHIVED'))throw new MetaInputError(subject+' foi arquivado na Meta. Selecione outro item para continuar.');
+}
+
+export function metaEditTarget(input) {
+  if(!Object.hasOwn(editFields,input.level))throw new MetaInputError('Selecione uma campanha, um conjunto ou um anúncio.');
+  return {level:input.level,entity:id(input.entity_id)};
+}
+
+export function metaEditInput(input) {
+  const target=metaEditTarget(input);
+  const changes={};
+  if(Object.hasOwn(input,'name'))changes.name=label(input.name);
+  if(Object.hasOwn(input,'budget_minor')){
+    if(target.level==='ad')throw new MetaInputError('O orçamento é definido na campanha ou no conjunto de anúncios.');
+    changes.budget_minor=cash(input.budget_minor);
+  }
+  if(Object.hasOwn(input,'end')){
+    const end=date(input.end);
+    if(target.level!=='group'||!end||Date.parse(end)<=Date.now())throw new MetaInputError('Informe uma data de término futura para o conjunto.');
+    changes.end=end;
+  }
+  if(Object.hasOwn(input,'creative_id')){
+    if(target.level!=='ad')throw new MetaInputError('Selecione um anúncio para trocar o criativo.');
+    changes.creative_id=id(input.creative_id,'Selecione um criativo da conta.');
+  }
+  if(!Object.keys(changes).length||typeof input.revision!=='string'||!/^[a-f0-9]{64}$/.test(input.revision)){
+    throw new MetaInputError('Reabra o editor para carregar a configuração atual da Meta.');
+  }
+  return {...target,revision:input.revision,changes};
+}
+
+export async function metaEditSettings(config,account,{level,entity},fetcher=fetch){
+  if(!accountIds.test(account)||!Object.hasOwn(editFields,level))throw new MetaInputError('Selecione um item desta conta de anúncios.');
+  const row=await ownedObject(config,account,entity,editFields[level],fetcher);
+  const belongsToLevel=level==='campaign'?Boolean(row.objective):ids.test(level==='group'?row.campaign_id:row.adset_id);
+  if(!belongsToLevel)throw new MetaInputError('Selecione um item deste nível na conta escolhida.');
+  const budget=level!=='ad'?['daily','lifetime'].find(type=>Number(row[type+'_budget'])>0):null;
+  return {name:String(row.name||''),budget_type:budget||null,budget_minor:budget?Number(row[budget+'_budget']):null,
+    start:date(row.start_time),end:date(row.end_time),creative_id:level==='ad'&&ids.test(row.creative?.id)?String(row.creative.id):null,
+    creative_name:level==='ad'?String(row.creative?.name||'').slice(0,180):null};
+}
+
+export async function metaEdit(config,account,request,current,fetcher=fetch) {
+  const {level,entity,changes}=request;
+  const fields={};
+  if(changes.name&&changes.name!==current.name)fields.name=changes.name;
+  if(changes.budget_minor&&changes.budget_minor!==current.budget_minor){
+    if(!current.budget_type)throw new MetaInputError('O orçamento não é definido neste item. Abra o nível em que ele foi configurado.');
+    fields[current.budget_type+'_budget']=changes.budget_minor;
+  }
+  if(changes.end&&changes.end!==current.end){
+    if(current.start&&Date.parse(changes.end)<=Date.parse(current.start))throw new MetaInputError('O término deve ser posterior ao início do conjunto.');
+    fields.end_time=changes.end;
+  }
+  if(changes.creative_id&&changes.creative_id!==current.creative_id){
+    const creative=await metaRead(config,changes.creative_id,{fields:'id,account_id,status'},fetcher);
+    if(String(creative.id)!==changes.creative_id||String(creative.account_id).replace(/^act_/,'')!==account.slice(4)||['ARCHIVED','DELETED'].includes(creative.status)){
+      throw new MetaInputError('Selecione um criativo disponível nesta conta.');
+    }
+    fields.creative={creative_id:changes.creative_id};
+  }
+  if(Object.keys(fields).length){
+    try{
+      const result=await metaManagementPost(config,entity,fields,fetcher);
+      if(result.success!==true)throw new Error('meta_update_unconfirmed');
+    }catch(error){
+      if(error.providerStatus<500&&error.providerCode)throw error;
+      const observed=await metaEditSettings(config,account,request,fetcher).catch(()=>null);
+      if(!observed||!Object.entries(changes).every(([key,value])=>observed[key]===value))throw error;
+    }
+  }
+  return {id:entity,level,name:changes.name||current.name};
 }
 
 export async function metaCreationOptions(config,account,level,fetcher=fetch){
@@ -308,7 +417,7 @@ export async function metaCreate(config,account,request,fetcher=fetch,{validateO
   const {level,name}=request;
   const fields={name,status:'PAUSED'};
   let creativeId=null;
-  let pageAdOnly=false;
+  let pageWithoutInstagram=null;
   if (!accountIds.test(account)) throw new MetaInputError('Selecione uma conta de anúncios válida.');
   if (level==='campaign') {
     Object.assign(fields,{objective:request.objective,buying_type:'AUCTION',special_ad_categories:request.special_categories});
@@ -362,13 +471,18 @@ export async function metaCreate(config,account,request,fetcher=fetch,{validateO
     if(request.end)fields.end_time=request.end;
   } else {
     const adSet=await ownedObject(config,account,request.parent,groupFind,fetcher);
-    if(request.facebookOnly&&adSet.destination_type==='INSTAGRAM_DIRECT')throw new MetaInputError('O destino Instagram Direct exige um perfil autorizado do Instagram.');
+    if(!request.instagram_user_id&&!request.creative_id&&adSet.destination_type==='INSTAGRAM_DIRECT'){
+      throw new MetaInputError('O destino Instagram Direct exige um perfil autorizado do Instagram.');
+    }
     const restrict=request.adjustPlacements&&(!validateOnly||applyPlacements);
     creativeId=request.creative_id;
     let inlineCreative;
     if(!creativeId){
       const creative={name,url_tags:request.url_tags||campaignTags};
-      if(request.post_id) creative.object_story_id=request.post_id;
+      if(request.post_id){
+        creative.object_story_id=request.post_id;
+        if(request.instagram_user_id)creative.instagram_user_id=request.instagram_user_id;
+      }
       else if(request.source_instagram_media_id){
         creative.source_instagram_media_id=request.source_instagram_media_id;
         creative.instagram_user_id=request.instagram_user_id;
@@ -393,7 +507,7 @@ export async function metaCreate(config,account,request,fetcher=fetch,{validateO
         }
         creative.object_story_spec=spec;
       }
-      if(validateOnly||request.facebookOnly||creative.object_story_spec&&!request.instagram_user_id)inlineCreative=creative;
+      if(validateOnly||request.facebookOnly||!request.instagram_user_id)inlineCreative=creative;
       else{
         creativeId=(await metaManagementPost(config,account+'/adcreatives',creative,fetcher)).id;
         if(!ids.test(creativeId))throw new Error('meta_update_unconfirmed');
@@ -401,16 +515,16 @@ export async function metaCreate(config,account,request,fetcher=fetch,{validateO
     }
     Object.assign(fields,{adset_id:request.parent,creative:inlineCreative||{creative_id:creativeId}});
     if(restrict)await useFacebookPlacements(config,account,adSet,fetcher);
-    pageAdOnly=Boolean(inlineCreative?.object_story_spec?.page_id&&!request.instagram_user_id&&(restrict||facebookPlacementsOnly(adSet)));
+    if(inlineCreative&&!request.instagram_user_id)pageWithoutInstagram=inlineCreative.object_story_spec?.page_id||request.post_id?.split('_')[0]||null;
     if(validateOnly){
       const validationFields={...fields,execution_options:['validate_only']};
-      const validation=await (pageAdOnly?postFacebookPageAd(config,account,validationFields,fetcher):metaManagementPost(config,account+'/ads',validationFields,fetcher));
+      const validation=await (pageWithoutInstagram?postFacebookPageAd(config,account,validationFields,pageWithoutInstagram,fetcher):metaManagementPost(config,account+'/ads',validationFields,fetcher));
       if(validation.success!==true)throw new Error('meta_update_unconfirmed');
       return {valid:true,...(restrict?{facebook_placements:true}:{})};
     }
   }
   try {
-    const result=await (pageAdOnly?postFacebookPageAd(config,account,fields,fetcher):metaManagementPost(config,account+'/'+levels[level],fields,fetcher));
+    const result=await (pageWithoutInstagram?postFacebookPageAd(config,account,fields,pageWithoutInstagram,fetcher):metaManagementPost(config,account+'/'+levels[level],fields,fetcher));
     if(!ids.test(result.id))throw new Error('meta_update_unconfirmed');
     return {id:String(result.id),level,parent:request.parent||null,name,status:'PAUSED'};
   } catch(error) {

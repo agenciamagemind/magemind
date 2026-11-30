@@ -6,6 +6,7 @@
  const icon=(path,size=17)=>'<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+path+'</svg>';
  const icons={
   plus:icon('<path d="M12 5v14M5 12h14"/>'), copy:icon('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'),
+  edit:icon('<path d="m14 6 4 4m-13 9 1-4L16 5a2.8 2.8 0 0 1 4 4L10 19l-5 1z"/>'),
   pause:icon('<path d="M9 5v14M15 5v14"/>'),play:icon('<path d="m8 5 12 7-12 7V5Z"/>'),activity:icon('<path d="M3 12h4l3-7 4 14 3-7h4"/>'),
   image:icon('<rect x="3" y="3" width="18" height="18" rx="3"/><path d="m3 16 5-5 4 4 3-3 6 6"/><circle cx="15.5" cy="8.5" r="1.4"/>',26)
  };
@@ -24,6 +25,68 @@
  const call=(scope,action,data={})=>driver().edge({workspace:scope.workspace,action,...data});
  const accountChoice=(accounts,id)=>accounts.find(item=>item.account_id===id);
  const changeButton=(key,label,id,primary=false)=>'<button class="'+(primary?'primary':'quiet')+'" type="button" data-action="'+key+'" '+(id?'data-level="'+id+'"':'')+'>'+label+'</button>';
+
+ function localMinute(value){
+  if(!value)return '';
+  const date=new Date(value);
+  return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+ }
+ async function loadEditCreatives(draft,after=''){
+  const {form,scope,params}=draft,select=form.elements.creative_id,more=form.querySelector('[data-edit-more]');
+  const notice=form.querySelector('[data-edit-library]');
+  more.disabled=true;
+  notice.textContent='Consultando criativos da conta…';
+  try{
+   const result=await call(scope,'meta_asset_options',{integration:params.integration,kind:'creatives',after});
+   if(!current(form)||!context.isCurrent(scope))return;
+   for(const item of result.rows){
+    if(![...select.options].some(option=>option.value===item.id)){
+     select.add(new Option(item.label,item.id));
+    }
+   }
+   notice.textContent=select.length>1?'':'A Meta não retornou outros criativos para esta conta.';
+   select.disabled=select.length===1;
+   more.hidden=!result.next;
+   more.dataset.after=result.next||'';
+  }catch(error){
+   if(current(form))notice.textContent=error.message;
+  }finally{
+   if(more.isConnected)more.disabled=false;
+  }
+ }
+ async function editForm(scope,row){
+  const level=row.level,account=accountChoice(scope.accounts,row.account_id);
+  if(!account)throw new Error('A conta de anúncios está indisponível para edição.');
+  const title='Editar '+nouns[level];
+  context.modal(title,'<div class="mt-manager-dialog" aria-busy="true"><p role="status">Carregando configuração da Meta…</p></div>');
+  const loading=dialog().querySelector('.mt-manager-dialog');
+  const params={integration:account.id,entity_id:row.entity_id,level};
+  const settings=await call(scope,'meta_edit_options',params).catch(error=>{
+   if(current(loading)&&context.isCurrent(scope)){loading.removeAttribute('aria-busy');loading.querySelector('p').textContent=error.message;}
+   return null;
+  });
+  if(!settings||!current(loading)||!context.isCurrent(scope))return;
+  const decimals=context.scale[account.currency]??2;
+  const money=new Intl.NumberFormat('pt-BR',{minimumFractionDigits:decimals,maximumFractionDigits:decimals,useGrouping:false});
+  const {budget_type,budget_minor,creative_name}=settings;
+  context.modal(title,'<form class="mt-manager-dialog mt-manager-form-grid" data-form="meta-edit" autocomplete="off">'+
+   '<div class="mt-manager-subject wide"><strong>'+esc(settings.name)+'</strong><span>'+esc(account.name||account.account_id)+'</span></div>'+
+   '<div class="wide">'+field('name','Nome','value="'+esc(settings.name)+'" maxlength="160" required')+'</div>'+
+   (budget_type?field('budget','Orçamento '+(budget_type==='daily'?'diário':'total')+' ('+(level==='campaign'?'CBO':'ABO')+' · '+account.currency+')','value="'+esc(money.format(budget_minor/10**decimals))+'" inputmode="decimal" required'):'')+
+   (level==='group'?field('end','Término','type="datetime-local" value="'+esc(localMinute(settings.end))+'" '+(settings.end?'required':'')):'')+
+   (level==='ad'?'<div class="mt-manager-edit-creative wide">'+select('creative_id','Criativo',[],creative_name?'Manter '+creative_name:'Manter criativo atual')+
+    '<small data-edit-library role="status"></small><button type="button" class="quiet" data-edit-more hidden>Carregar mais criativos</button></div>':'')+
+   foot('Salvar na Meta')+'</form>');
+  const form=dialog().querySelector('[data-form="meta-edit"]');
+  const draft={scope,form,params,settings,decimals,operationKeys:new Map()};
+  dialogContext=draft;
+  if(level==='ad'){
+   form.elements.creative_id.disabled=true;
+   const more=form.querySelector('[data-edit-more]');
+   more.addEventListener('click',()=>loadEditCreatives(draft,more.dataset.after));
+   void loadEditCreatives(draft);
+  }
+ }
 
  function duplicateForm(scope,rows){
   if(rows.length>20)throw new Error('Selecione até 20 itens por vez para duplicar.');
@@ -78,6 +141,29 @@
   const draft=dialogContext;
   if(draft?.form!==form||!context.isCurrent(draft.scope))throw new Error('A operação mudou. Reabra o formulário.');
   const {scope}=draft;
+  if(type==='meta-edit'){
+   const {params,settings,decimals}=draft,changes={};
+   const name=shown(form,'name').trim();
+   if(!name)throw new Error('Informe o nome do item.');
+   if(name!==settings.name)changes.name=name;
+   if(settings.budget_type){
+    const budget=context.minorInput(shown(form,'budget').trim(),decimals);
+    if(!budget)throw new Error('Informe um orçamento maior que zero.');
+    if(budget!==settings.budget_minor)changes.budget_minor=budget;
+   }
+   const end=shown(form,'end'),creative=shown(form,'creative_id');
+   if(end&&end!==localMinute(settings.end))changes.end=new Date(end).toISOString();
+   if(creative&&creative!==settings.creative_id)changes.creative_id=creative;
+   if(Object.keys(changes).length){
+    const payload={...params,...changes,revision:settings.revision};
+    const response=await call(scope,'meta_edit',{...payload,request_id:requestId(draft,payload)});
+    if(response.state!=='done')throw new Error(response.message||'A Meta ainda não confirmou a edição. Confira o item antes de repetir.');
+   }
+   if(!current(form)||!context.isCurrent(scope))return;
+   dialog().close();
+   if(Object.keys(changes).length)await context.edited(scope);
+   return;
+  }
   let outcomes;
   if(type==='meta-duplicate'){
    outcomes=await batches(draft.rows,row=>{
@@ -140,6 +226,6 @@
    (creative.tags?'<details><summary>Parâmetros de rastreamento</summary><p>'+esc(creative.tags)+'</p></details>':'')+
    (creative.variations?.length?'<details><summary>Variações de texto ('+creative.variations.length+')</summary>'+creative.variations.map(text=>'<p>'+esc(text)+'</p>').join('')+'</details>':'')+'</section>';
  }
- window.MagemindCampaignManager={configure(value){context=value;},duplicateForm,statusForm,changes,submit,
+ window.MagemindCampaignManager={configure(value){context=value;},editForm,duplicateForm,statusForm,changes,submit,
   creativeCard,performance,icons,nouns,plurals};
 })();

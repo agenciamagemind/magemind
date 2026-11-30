@@ -47,7 +47,7 @@
   const campaign=parent?.level==='campaign'?parent.entity_id:parent?.parent_id||'';
   return {scope,account,mode:parent?'existing':'new',campaignId:campaign,groupId:parent?.level==='group'?parent.entity_id:'',
    objective:'',plan:parent?.level==='group'?'ad':'full',page:'start',assetLists:new Map(),saved:new Map(),requests:new Map(),
-   campaign:{name:'',budgetLocation:'group',budgetType:'daily',budget:'',special:'',specialCountries:'BR',start:'',end:''},
+   campaign:{name:'',budgetLocation:'campaign',budgetType:'daily',budget:'',special:'',specialCountries:'BR',start:'',end:''},
    group:{name:'',destination:'',optimization:'',countries:'BR',budgetType:'daily',budget:'',start:'',end:'',
     event:'PURCHASE',bidding:'LOWEST_COST_WITHOUT_CAP',bid:'',ageMin:18,ageMax:65,gender:'',advantage:true,placementMode:'auto',platforms:[],clickWindow:'',viewWindow:''},
    ad:{name:'',creativeMode:'image',headline:'',message:'',destination:'',cta:'LEARN_MORE',tags:defaultTags,carousel:[]}};
@@ -199,7 +199,7 @@
   const c=flow.campaign;
   return section('Configuração da campanha',grid(field('campaign.name','Nome da campanha',c.name,'maxlength="160" placeholder="Ex. Vendas · Novos clientes"')+
     '<div class="mm-meta-static"><span>Objetivo · Leilão</span><strong>'+esc(objectives[flow.objective])+'</strong></div>'))+
-   section('Orçamento',select('campaign.budgetLocation','Onde definir o orçamento',[['group','No conjunto de anúncios'],['campaign','Na campanha']],c.budgetLocation)+
+   section('Orçamento',select('campaign.budgetLocation','Onde definir o orçamento',[['campaign','Na campanha (CBO)'],['group','No conjunto de anúncios (ABO)']],c.budgetLocation)+
     (c.budgetLocation==='campaign'?budgetMarkup(c,'campaign'):''))+
    section('Categoria especial',grid(select('campaign.special','Categoria',[['','Nenhuma'],['CREDIT','Crédito'],['EMPLOYMENT','Emprego'],['HOUSING','Moradia'],
     ['ISSUES_ELECTIONS_POLITICS','Temas sociais, eleições ou política'],['FINANCIAL_PRODUCTS_SERVICES','Produtos e serviços financeiros']],c.special)+
@@ -238,10 +238,10 @@
  const get=(key)=>{const [zone,name]=key.split('.');return flow[zone][name];};
  const assign=(key,value)=>{const [zone,name]=key.split('.');flow[zone][name]=value;};
  function picker(key,name,kind,placeholder='Selecionar pelo nome'){
-  const selected=get(key)||(key==='ad.page'?flow.group.page:null),item=Array.isArray(selected)?selected[0]:selected;
+  const selected=get(key)||(key==='ad.page'?flow.group.page||flow.groupInfo?.page:null),item=Array.isArray(selected)?selected[0]:selected;
   return '<div class="mm-meta-picker" data-picker="'+esc(key)+'" data-kind="'+kind+'"><span class="mm-meta-label">'+esc(name)+'</span>'+
    '<button type="button" class="quiet mm-meta-pick" data-wizard="picker" aria-expanded="false" aria-label="'+esc(name)+'">'+
-   (item?avatar(item):'')+'<span>'+esc(Array.isArray(selected)&&selected.length?selected.length+' imagens escolhidas':item?.label||placeholder)+'</span><b aria-hidden="true">⌄</b></button>'+
+    (item&&kind!=='pixels'?avatar(item):'')+'<span>'+esc(Array.isArray(selected)&&selected.length?selected.length+' imagens escolhidas':item?.label||placeholder)+'</span><b aria-hidden="true">⌄</b></button>'+
    '<div class="mm-meta-asset-panel" hidden><input type="search" data-asset-search aria-label="Buscar '+esc(name.toLowerCase())+'" placeholder="Buscar pelo nome" autocomplete="off">'+
    '<div data-asset-results></div></div></div>';
  }
@@ -340,8 +340,8 @@
   }
   if(level==='ad'){
    const mode=model.creativeMode;
-   if((mode==='instagram_post'||adDestination()==='INSTAGRAM_DIRECT'||nextSteps().includes('group')&&flow.group.placementMode==='manual'&&flow.group.platforms.includes('instagram')&&mode!=='existing')&&!model.instagram){
-    throw new Error('Selecione um perfil autorizado do Instagram ou escolha posicionamentos no Facebook.');
+   if((mode==='instagram_post'||adDestination()==='INSTAGRAM_DIRECT')&&!model.instagram){
+    throw new Error('Selecione um perfil autorizado para usar o Instagram como destino ou publicação.');
    }
    const selected={existing:model.creative,image:model.image,video:model.video,carousel:model.carousel.length>=2,post:model.post,instagram_post:model.igPost};
    if(!selected[mode])throw new Error(mode==='carousel'?'Escolha pelo menos duas imagens para o carrossel.':'Selecione a mídia, criativo ou publicação.');
@@ -432,7 +432,7 @@
       if(response.result?.creative_id){draft.ad.creative={id:response.result.creative_id,label:'Criativo já salvo nesta tentativa'};draft.ad.creativeMode='existing';}
      }else draft.unconfirmed=level;
      renderEditor();
-     throw new Error(response.message||'A Meta ainda está confirmando o item. Você pode consultar a Atividade antes de repetir a solicitação.');
+     throw new Error(response.message||'A Meta ainda está confirmando o item. Confira a lista de campanhas antes de repetir a solicitação.');
     }
     draft.unconfirmed=null;
     draft.saved.set(level,response.result);
@@ -479,12 +479,12 @@
  function paintAssets(root){
   const out=root.querySelector('[data-asset-results]'),listing=flow.assetLists.get(root.dataset.assetList);
   if(!listing)return;
-  const query=normalized(root.querySelector('[data-asset-search]').value.trim()),selected=get(root.dataset.picker)||(root.dataset.picker==='ad.page'?flow.group.page:null);
+  const query=normalized(root.querySelector('[data-asset-search]').value.trim()),selected=get(root.dataset.picker)||(root.dataset.picker==='ad.page'?flow.group.page||flow.groupInfo?.page:null);
   const matches=listing.rows.filter(row=>!query||normalized(row.label+' '+(row.detail||'')).includes(query));
   out.innerHTML='<div class="mm-meta-assets">'+matches.map(row=>{
    const checked=Array.isArray(selected)?selected.some(item=>item.id===row.id):selected?.id===row.id;
    return '<button type="button" class="quiet mm-meta-asset" data-wizard="asset-select" data-id="'+esc(row.id)+'" aria-pressed="'+Boolean(checked)+'">'+
-    avatar(row)+'<span><strong>'+esc(row.label)+'</strong>'+(row.detail?'<small>'+esc(row.detail)+'</small>':'')+'</span></button>';
+    (root.dataset.kind==='pixels'?'':avatar(row))+'<span><strong>'+esc(row.label)+'</strong>'+(row.detail?'<small>'+esc(row.detail)+'</small>':'')+'</span></button>';
   }).join('')+'</div>'+
    (matches.length?'':'<p>'+(query?'Nenhum resultado nesta página.':'A Meta não retornou itens. Confira as permissões desta biblioteca em Conexões.')+'</p>')+
    '<div class="mm-meta-asset-actions">'+(listing.next?control('Carregar mais','asset-more'):'')+
@@ -562,6 +562,8 @@
    if(key.startsWith('start-')){
     if(key==='start-account'){
      flow.account=flow.scope.availableAccounts.find(a=>a.account_id===value);flow.campaignId='';flow.groupId='';
+     flow.group.pixel=null;flow.group.page=null;flow.group.app=null;
+     Object.assign(flow.ad,{page:null,instagram:null,creative:null,image:null,video:null,post:null,igPost:null,form:null,carousel:[]});
     }else if(key==='start-objective'){flow.objective=value;return;}
     else if(key==='start-plan')flow.plan=value;
     else if(key==='start-campaign'){flow.campaignId=value;flow.groupId='';}

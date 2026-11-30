@@ -60,17 +60,34 @@ test('the fallback can reuse page identities and posts exposed by creatives of t
   throw new Error('unexpected path '+path);
  };
  const pages=await metaAssets(config,'act_200',{kind:'pages'},mock);
- assert.deepEqual(pages.rows.map(row=>[row.id,row.label]),[['101','Página usada em Anúncio autorizado']]);
+ assert.deepEqual(pages.rows.map(row=>[row.id,row.label]),[['101','Página · final 101']]);
  await assert.rejects(metaAssets(config,'act_200',{kind:'facebook_posts',page_id:'102'},mock),/não aparece entre as identidades/);
  assert.ok(!seen.includes('102/promotable_posts'));
  const posts=await metaAssets(config,'act_200',{kind:'facebook_posts',page_id:'101'},mock);
  assert.deepEqual(posts.rows.map(row=>[row.id,row.label]),[['101_200','Anúncio autorizado']]);
 });
 
+test('a creative reference resolves the real Page name from the author of its Facebook post', async () => {
+ const {metaAssets}=await assets;
+ const mock=async input=>{
+  const url=new URL(input),path=url.pathname.replace('/v25.0/','');
+  if(path==='act_200/adcreatives')return reply([{id:'800',name:'Título do anúncio',effective_object_story_id:'101_200'}]);
+  if(path==='act_200/promote_pages'||path==='me/accounts')return reply([]);
+  if(url.searchParams.get('ids')==='101')return Response.json({'101':{error:{code:100}}});
+  if(url.searchParams.get('ids')==='101_200')return Response.json({'101_200':{from:{id:'101',name:'Loja Exemplo'}}});
+  throw new Error('unexpected path '+path);
+ };
+ const {rows}=await metaAssets(config,'act_200',{kind:'pages'},mock);
+ assert.equal(rows[0].label,'Loja Exemplo');
+ assert.equal(rows[0].detail,null);
+});
+
 test('existing set settings expose the conversion and reject items from other ad accounts', async () => {
  const {metaParentSettings}=await assets;
  const mock=async()=>Response.json({id:'301',account_id:'200',campaign_id:'300',promotion:'private',destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',promoted_object:{page_id:'101'}});
- assert.deepEqual(await metaParentSettings(config,'act_200','301','group',mock),{destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',page_id:'101',publisher_platforms:[],can_restrict_to_facebook:false});
+ const settings=await metaParentSettings(config,'act_200','301','group',mock);
+ assert.equal(settings.page.label,'Página · final 101');
+ assert.deepEqual({...settings,page:undefined},{destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',page_id:'101',page:undefined,publisher_platforms:[],can_restrict_to_facebook:false});
  await assert.rejects(metaParentSettings(config,'act_201','301','group',mock),/conta selecionada/);
  const deleted=async()=>Response.json({id:'301',account_id:'200',campaign_id:'300',configured_status:'DELETED',status:'PAUSED'});
  await assert.rejects(metaParentSettings(config,'act_200','301','group',deleted),/conjunto de anúncios foi excluído na Meta/);
