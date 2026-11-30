@@ -3,13 +3,6 @@
  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const nouns={campaign:'campanha',group:'conjunto',ad:'anúncio'};
  const plurals={campaign:'campanhas',group:'conjuntos',ad:'anúncios'};
- const objectives={OUTCOME_SALES:'Vendas',OUTCOME_TRAFFIC:'Tráfego',OUTCOME_LEADS:'Cadastros',OUTCOME_ENGAGEMENT:'Engajamento',
-  OUTCOME_AWARENESS:'Reconhecimento',OUTCOME_APP_PROMOTION:'Promoção de aplicativo'};
- const optimizations={OFFSITE_CONVERSIONS:'Conversões no site',VALUE:'Valor das compras',LANDING_PAGE_VIEWS:'Visualizações da página',
-  LINK_CLICKS:'Cliques no link',POST_ENGAGEMENT:'Engajamento com a publicação',REACH:'Alcance',IMPRESSIONS:'Impressões'};
- const categories={CREDIT:'Crédito',EMPLOYMENT:'Emprego',HOUSING:'Moradia',ISSUES_ELECTIONS_POLITICS:'Temas sociais, eleições ou política',
-  FINANCIAL_PRODUCTS_SERVICES:'Produtos e serviços financeiros'};
- const currencyScale={BRL:2,USD:2,EUR:2,JPY:0,KWD:3};
  const icon=(path,size=17)=>'<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+path+'</svg>';
  const icons={
   plus:icon('<path d="M12 5v14M5 12h14"/>'), copy:icon('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'),
@@ -22,20 +15,7 @@
  const field=(name,label,attrs='')=>'<label>'+esc(label)+'<input name="'+name+'" '+attrs+'></label>';
  const cancel='<button type="button" class="quiet" data-action="dialog-close">Cancelar</button>';
  const foot=(label)=>'<p class="mt-form-error wide" role="alert" hidden></p><div class="mt-manager-footer wide">'+cancel+'<button type="submit" class="primary">'+esc(label)+'</button></div>';
- const moneyValue=(raw,scale)=>{
-  const text=String(raw??'').trim();
-  if(!text)return null;
-  if(!new RegExp(scale?'^\\d+(?:[.,]\\d{1,'+scale+'})?$':'^\\d+$').test(text))throw new Error('Confira o orçamento. Use um valor sem separador de milhar.');
-  const amount=Math.round(Number(text.replace(',','.'))*10**scale);
-  if(!Number.isSafeInteger(amount)||amount<=0)throw new Error('Informe um orçamento maior que zero.');
-  return amount;
- };
  const shown=(form,name)=>form.elements[name]?.value||'';
- const setting=(form,name,visible)=>{
-  const block=form.querySelector('[data-meta-field="'+name+'"]');
-  block.hidden=!visible;
-  for(const el of block.querySelectorAll('input,select,textarea'))el.disabled=!visible;
- };
  const listOptions=(rows,level,account)=>rows.filter(row=>row.level===level&&row.account_id===account&&!['ARCHIVED','DELETED'].includes(row.provider_status));
  let context, dialogContext;
  const dialog=()=>document.getElementById('tracking-dialog');
@@ -44,81 +24,6 @@
  const call=(scope,action,data={})=>driver().edge({workspace:scope.workspace,action,...data});
  const accountChoice=(accounts,id)=>accounts.find(item=>item.account_id===id);
  const changeButton=(key,label,id,primary=false)=>'<button class="'+(primary?'primary':'quiet')+'" type="button" data-action="'+key+'" '+(id?'data-level="'+id+'"':'')+'>'+label+'</button>';
-
- function createForm(scope){
-  const {level,accounts}=scope;
-  if(!accounts.length)throw new Error('Conecte uma conta Meta com permissão para gerenciar anúncios.');
-  const singular=nouns[level];
-  const common=select('account','Conta de anúncios',accounts.map(account=>[account.account_id,account.name||account.account_id]))+
-   field('name','Nome '+({campaign:'da campanha',group:'do conjunto',ad:'do anúncio'}[level]),'required maxlength="160" autocomplete="off"');
-  const runway='<p class="mt-manager-note wide">A veiculação começa pausada. Ative '+(level==='campaign'?'a campanha':'o '+singular)+' quando estiver '+(level==='campaign'?'pronta':'pronto')+'.</p>';
-  let fields;
-  if(level==='campaign'){
-   fields=select('objective','Objetivo',Object.entries(objectives))+select('special','Categoria especial',Object.entries(categories),'Sem categoria especial')+
-    '<div class="mt-manager-inline wide" data-meta-field="special" hidden>'+field('special_countries','Países da categoria','placeholder="BR, US" maxlength="140"')+'</div>'+
-    select('budget_location','Onde definir o orçamento',[['set','Nos conjuntos'],['campaign','Na campanha']])+
-    '<div class="mt-manager-inline" data-meta-field="budget" hidden>'+field('budget','Orçamento diário','inputmode="decimal"')+'</div>';
-  }else if(level==='group'){
-   fields=select('parent','Campanha',[],'Selecione uma campanha')+field('countries','Países do público','required value="BR" maxlength="140" placeholder="BR, US"')+
-    select('optimization','Otimização',Object.entries(optimizations),'Usar o objetivo da campanha')+
-    '<div class="mt-manager-inline" data-meta-field="pixel">'+field('pixel_id','Pixel de conversão','inputmode="numeric" autocomplete="off" list="mt-meta-pixels" placeholder="Nome cadastrado ou ID"')+'<datalist id="mt-meta-pixels"></datalist></div>'+
-    select('budget_type','Tipo de orçamento',[['daily','Diário'],['lifetime','Total']])+field('budget','Orçamento do conjunto','inputmode="decimal" placeholder="Se o orçamento ficar no conjunto"')+
-    field('start','Início (opcional)','type="datetime-local"')+field('end','Término (opcional)','type="datetime-local"');
-  }else{
-   fields=select('parent','Conjunto de anúncios',[],'Selecione um conjunto')+
-    select('creative_mode','Criativo',[['existing','Reutilizar criativo'],['post','Usar publicação existente'],['image','Criar anúncio de imagem']])+
-    '<div class="mt-manager-inline wide" data-meta-field="existing">'+field('creative_id','Criativo da conta','inputmode="numeric" autocomplete="off" list="mt-meta-creatives" placeholder="Escolha na lista ou informe o ID"')+
-    '<datalist id="mt-meta-creatives"></datalist></div>'+
-    '<div class="mt-manager-inline wide" data-meta-field="post" hidden>'+field('post_id','ID da publicação','placeholder="ID da Página_ID da publicação" autocomplete="off"')+'</div>'+
-    '<div class="mt-manager-inline wide" data-meta-field="image" hidden><div class="mt-manager-form-grid">'+field('page_id','ID da Página do Facebook','inputmode="numeric" autocomplete="off"')+
-    field('image_hash','Imagem da conta','list="mt-meta-images" autocomplete="off" placeholder="Escolha na biblioteca ou informe o hash"')+'<datalist id="mt-meta-images"></datalist>'+
-    field('destination','Link de destino','type="url" placeholder="https://"')+field('headline','Título','maxlength="160"')+
-    '<label>Texto principal<textarea name="message" maxlength="5000" rows="2"></textarea></label>'+
-    select('cta','Chamada para ação',[['SHOP_NOW','Comprar agora'],['LEARN_MORE','Saiba mais'],['SIGN_UP','Cadastre-se'],['CONTACT_US','Fale conosco'],['GET_OFFER','Obter oferta'],['APPLY_NOW','Inscrever-se']])+'</div></div>';
-  }
-  const description={campaign:'Escolha o objetivo e onde definir o orçamento. Depois você poderá montar os conjuntos e anúncios.',
-   group:'Defina público, otimização, orçamento e calendário do conjunto.',ad:'Use um criativo da conta, uma publicação ou monte um anúncio com uma imagem da biblioteca.'};
-  context.modal('Criar '+singular,'<form class="mt-manager-dialog mt-manager-form-grid" data-form="meta-creation" autocomplete="off">'+
-   '<p class="mt-manager-intro wide">'+esc(description[level])+'</p>'+common+fields+
-   '<p class="mt-manager-library wide" role="status" hidden></p>'+runway+foot('Criar '+singular)+'</form>');
-  const form=dialog().querySelector('[data-form="meta-creation"]');
-  dialogContext={form,scope,level,requestId:null,fingerprint:null};
-  form.elements.account.value=accountChoice(accounts,scope.accountId)?.account_id||accounts[0].account_id;
-  const update=async(resetParent=false)=>{
-   const account=accountChoice(accounts,shown(form,'account'));
-   if(form.elements.budget)form.elements.budget.closest('label').firstChild.textContent=
-    (level==='campaign'?'Orçamento diário':'Orçamento do conjunto')+' ('+(account.currency||'BRL')+')';
-   if(level==='campaign'){
-    setting(form,'special',Boolean(shown(form,'special')));
-    setting(form,'budget',shown(form,'budget_location')==='campaign');
-    return;
-   }
-   if(!resetParent)return;
-   const parent=form.elements.parent,previous=parent.value||scope.parentId;
-   parent.replaceChildren(new Option('Selecione '+(level==='group'?'uma campanha':'um conjunto'),''));
-   for(const row of listOptions(scope.nodes,level==='group'?'campaign':'group',account.account_id))parent.add(new Option(row.name,row.entity_id));
-   parent.value=[...parent.options].some(option=>option.value===previous)?previous:'';
-   parent.required=true;
-   const report=form.querySelector('.mt-manager-library'),source=account.account_id;
-   for(const list of form.querySelectorAll('datalist'))list.replaceChildren();
-   report.hidden=false;report.textContent='Consultando a biblioteca da conta…';
-   try{
-    const library=await call(scope,'meta_create_options',{integration:account.id,level});
-    if(!current(form)||shown(form,'account')!==source)return;
-    for(const [id,items] of [['pixels',library.pixels],['creatives',library.creatives],['images',library.images]]){
-     const list=form.querySelector('#mt-meta-'+id);
-     if(list)list.replaceChildren(...(items||[]).map(item=>new Option(item.name,item.hash||item.id)));
-    }
-    report.hidden=true;
-   }catch(error){if(current(form)&&shown(form,'account')===source)report.textContent='Biblioteca indisponível. Você pode informar um ID da conta.';}
-  };
-  const tune=()=>{
-   if(level==='ad')for(const type of ['existing','post','image'])setting(form,type,shown(form,'creative_mode')===type);
-   if(level==='group')form.elements.end.required=shown(form,'budget_type')==='lifetime';
-  };
-  form.addEventListener('change',event=>{tune();void update(event.target.name==='account');});
-  tune();void update(true);
- }
 
  function duplicateForm(scope,rows){
   if(rows.length>20)throw new Error('Selecione até 20 itens por vez para duplicar.');
@@ -144,25 +49,11 @@
  }
 
  function requestId(draft,payload,key=''){
-  const fingerprint=JSON.stringify(payload),previous=draft.operationKeys?.get(key)||draft;
-  const next=previous.fingerprint===fingerprint&&previous.requestId?previous.requestId:crypto.randomUUID();
-  if(draft.operationKeys)draft.operationKeys.set(key,{fingerprint,requestId:next});
-  else Object.assign(draft,{fingerprint,requestId:next});
+  const fingerprint=JSON.stringify(payload),previous=draft.operationKeys.get(key);
+  const next=previous?.fingerprint===fingerprint&&previous.requestId?previous.requestId:crypto.randomUUID();
+  draft.operationKeys.set(key,{fingerprint,requestId:next});
   return next;
  }
- function creationPayload(form,draft){
-  const {scope,level}=draft,v=key=>shown(form,key),account=accountChoice(scope.accounts,v('account'));
-  if(!account)throw new Error('Selecione uma conta de anúncios.');
-  const scale=currencyScale[account.currency]??2;
-  const base={integration:account.id,level,name:v('name').trim()};
-  if(level==='campaign')return {...base,objective:v('objective'),special_categories:v('special')?[v('special')]:[],
-   special_countries:v('special_countries'),budget_minor:v('budget_location')==='campaign'?moneyValue(v('budget'),scale):null};
-  if(level==='group')return {...base,parent_id:v('parent'),countries:v('countries'),optimization:v('optimization'),pixel_id:v('pixel_id').trim(),
-   budget_type:v('budget_type'),budget_minor:moneyValue(v('budget'),scale),start:v('start')?new Date(v('start')).toISOString():null,end:v('end')?new Date(v('end')).toISOString():null};
-  return {...base,parent_id:v('parent'),creative_type:v('creative_mode'),creative_id:v('creative_id').trim(),post_id:v('post_id').trim(),
-   page_id:v('page_id').trim(),image_hash:v('image_hash').trim(),destination:v('destination'),headline:v('headline'),message:v('message'),cta:v('cta')};
- }
-
  async function batches(items,worker){
   const outcomes=[];
   for(let offset=0;offset<items.length;offset+=3){
@@ -187,26 +78,6 @@
   const draft=dialogContext;
   if(draft?.form!==form||!context.isCurrent(draft.scope))throw new Error('A operação mudou. Reabra o formulário.');
   const {scope}=draft;
-  if(type==='meta-creation'){
-   const payload=creationPayload(form,draft);
-   const result=await call(scope,'meta_create',{...payload,request_id:requestId(draft,payload)});
-   if(!current(form)||!context.isCurrent(scope))return;
-   if(result.state==='failed'){
-    if(result.result?.creative_id){
-     form.elements.creative_mode.value='existing';form.elements.creative_id.value=result.result.creative_id;
-     form.elements.creative_mode.dispatchEvent(new Event('change',{bubbles:true}));
-    }
-    draft.requestId=null;
-    throw new Error(result.message||'A Meta não aceitou esta configuração.');
-   }
-   if(result.state==='done'){
-    dialog().close();
-    await context.created(scope,result.result,payload.integration);
-    return;
-   }
-   resultPanel('Confirmação da Meta',[{...result,row:{name:payload.name}}]);
-   return;
-  }
   let outcomes;
   if(type==='meta-duplicate'){
    outcomes=await batches(draft.rows,row=>{
@@ -269,6 +140,6 @@
    (creative.tags?'<details><summary>Parâmetros de rastreamento</summary><p>'+esc(creative.tags)+'</p></details>':'')+
    (creative.variations?.length?'<details><summary>Variações de texto ('+creative.variations.length+')</summary>'+creative.variations.map(text=>'<p>'+esc(text)+'</p>').join('')+'</details>':'')+'</section>';
  }
- window.MagemindCampaignManager={configure(value){context=value;},createForm,duplicateForm,statusForm,changes,submit,
+ window.MagemindCampaignManager={configure(value){context=value;},duplicateForm,statusForm,changes,submit,
   creativeCard,performance,icons,nouns,plurals};
 })();

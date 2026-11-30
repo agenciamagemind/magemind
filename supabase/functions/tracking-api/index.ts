@@ -5,6 +5,7 @@ import {connector,validateWebhookSetup,webhookEndpoint} from '../_shared/trackin
 import {metaConfig,sessionId} from '../_shared/tracking-oauth.ts';
 import {metaColumnReport,metaColumnRequest} from '../_shared/tracking/meta-column-report.mjs';
 import {MetaInputError,metaCreateInput,metaCopyInput,metaCreate,metaCopy,metaCreationOptions,metaCreativeDetail} from '../_shared/tracking/meta-management.mjs';
+import {metaAssets,metaParentSettings,metaUpload,mediaMaxBytes} from '../_shared/tracking/meta-assets.mjs';
 const rpc=async(db:any,name:string,args:any={})=>{const r=await db.rpc(name,args);if(r.error)throw r.error;return r.data;};
 const supported=(a:any)=>/^act_\d+$/.test(a.account_id)&&['BRL','USD','EUR','JPY','KWD'].includes(a.currency)&&!!a.timezone_name;
 const authorizationCodes=new Set(['token_revoked','meta_confirmation_required','meta_read_denied','provider_http_400_200','provider_http_400_10']);
@@ -42,6 +43,22 @@ async function operationLimit(db:any,key:string,limit:number){
  const result=await rpc(db,'consume_security_rate_limit',{p_bucket_key:key,p_limit:limit,p_window_seconds:60});
  if(result?.[0]?.allowed!==true)throw new MetaError('rate_limit');
 }
+async function uploadRequest(req:Request){
+ const max=mediaMaxBytes+128*1024;
+ if(Number(req.headers.get('content-length'))>max)throw new MetaInputError('O arquivo ultrapassa o limite de 20 MB.');
+ const reader=req.body?.getReader();
+ if(!reader)throw new MetaInputError('Selecione um arquivo para enviar à Meta.');
+ const chunks:Uint8Array[]=[];let size=0;
+ while(true){
+  const {done,value}=await reader.read();
+  if(done)break;
+  size+=value.byteLength;
+  if(size>max){await reader.cancel();throw new MetaInputError('O arquivo ultrapassa o limite de 20 MB.');}
+  chunks.push(value);
+ }
+ const form=await new Response(new Blob(chunks as BlobPart[]),{headers:{'Content-Type':req.headers.get('content-type')||''}}).formData();
+ return {action:'meta_upload',workspace:String(form.get('workspace')||''),integration:String(form.get('integration')||''),file:form.get('file')};
+}
 async function installMetaAccounts(db:any,grant:string,userId:string,sid:string,accounts:any[]){
  try{return await rpc(db,'tracking_install_oauth_accounts',{g:grant,u:userId,s:sid,accounts});}
  catch(error){
@@ -67,7 +84,8 @@ Deno.serve(async(req)=>{
    return new Response(null,{status:303,headers:{Location:destination.href,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
   }
   if(req.method!=='POST')return json(req,{error:'POST required'},405);
-  const input=await body(req),{client,user}=await userClient(req),sid=sessionId(req);
+  const {client,user}=await userClient(req),sid=sessionId(req);
+  const input=req.headers.get('content-type')?.startsWith('multipart/form-data')?await uploadRequest(req):await body(req);
   if(input.action==='platform_status')return json(req,await rpc(client,'tracking_platform_status'));
   if(input.action==='platform_save'){
    const safe=await rpc(client,'tracking_platform_status');if(!safe.can_configure)throw new Error('Forbidden');
@@ -187,7 +205,7 @@ Deno.serve(async(req)=>{
    const id=await rpc(db,'tracking_install_webhook',{w,u:user.id,s:sid,p:input.provider,n:setup.name,c:await encrypt(secrets)});return json(req,{integration:id,webhook:webhookEndpoint(env('TRACKING_CALLBACK_ORIGIN'),input.provider,id,secrets.ingressToken)});
   }
   const {data:integration,error}=await client.from('tracking_integrations').select('*').eq('workspace_id',w).eq('id',input.integration).single();if(error||!integration)throw new Error('Integration inaccessible');
-  if(['meta_create_options','meta_create','meta_duplicate'].includes(input.action)){
+  if(['meta_create_options','meta_asset_options','meta_parent_options','meta_upload','meta_create','meta_duplicate'].includes(input.action)){
    allowReads();metaAuthorization(integration);
    if(!(await metaConfig(db)).allowManagement)throw new MetaError('meta_platform_readonly');
    if(integration.management_access===false)throw new MetaError('meta_manage_denied');
@@ -199,6 +217,25 @@ Deno.serve(async(req)=>{
    if(input.action==='meta_create_options'){
     await operationLimit(db,'tracking-meta-library:'+user.id,25);
     return json(req,await metaCreationOptions(config,integration.account_id,input.level));
+   }
+   if(['meta_asset_options','meta_parent_options','meta_upload'].includes(input.action)){
+    const uploading=input.action==='meta_upload';
+    await operationLimit(db,(uploading?'tracking-meta-upload:':'tracking-meta-assets:')+user.id,uploading?6:45);
+    try{
+     if(uploading)return json(req,{asset:await metaUpload(config,integration.account_id,input.file)});
+     if(input.action==='meta_parent_options')return json(req,await metaParentSettings(config,integration.account_id,input.entity_id,input.level==='group'?'group':'campaign'));
+     return json(req,await metaAssets(config,integration.account_id,input));
+    }catch(error){
+     if(error instanceof MetaInputError)throw error;
+     const code=metaFailure(error,uploading?'write':'read');
+     if(['token_revoked','meta_confirmation_required','rate_limit'].includes(code))throw new MetaError(code);
+     if(uploading){
+      const status=Number((error as any)?.providerCode);
+      throw new MetaInputError([10,200,294].includes(status)?'A Meta não permitiu adicionar mídia nesta conta. Confira o acesso em Conexões.':
+       'O arquivo não foi confirmado pela Meta. Confira a biblioteca antes de reenviar.');
+     }
+     throw new MetaInputError('A Meta não disponibilizou esta seção da biblioteca. Confira o acesso à Página, ao perfil ou à conta em Conexões.');
+    }
    }
    if(typeof input.request_id!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.request_id)){
     throw new MetaInputError('Reabra o formulário para solicitar esta alteração.');

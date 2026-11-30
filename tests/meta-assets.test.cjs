@@ -1,0 +1,70 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+
+const assets = import('../supabase/functions/_shared/tracking/meta-assets.mjs');
+const config = {version:'v25.0',access_token:'fixture-only'};
+const reply = rows => Response.json({data:rows});
+const pagination = (id, name, after) => Response.json({data:[{id,name}],...(after?{paging:{next:'https://graph.facebook.com/fixture',cursors:{after}}}:{})});
+
+test('Meta page picker combines both sources, keeps their cursors and excludes credential fields', async () => {
+ const {metaAssets}=await assets;
+ const mock=async input=>{
+  const url=new URL(input),after=url.searchParams.get('after');
+  if(url.pathname.endsWith('/promote_pages'))return after?pagination('102','Página 2'):pagination('101','Página 1','accountNext');
+  assert.ok(url.pathname.endsWith('/me/accounts'));
+  return after?pagination('103','Página 3'):Response.json({data:[{id:'101',name:'Página repetida',access_token:'private',picture:{data:{url:'https://fbcdn.net/image?access_token=private'}}}],
+   paging:{next:'https://graph.facebook.com/fixture',cursors:{after:'profileNext'}}});
+ };
+ const initial=await metaAssets(config,'act_200',{kind:'pages'},mock);
+ assert.deepEqual(initial.rows.map(row=>row.label),['Página 1']);
+ assert.ok(!JSON.stringify(initial).includes('access_token'));
+ const next=await metaAssets(config,'act_200',{kind:'pages',after:initial.next},mock);
+ assert.deepEqual(next.rows.map(row=>row.id),['102']);
+ const last=await metaAssets(config,'act_200',{kind:'pages',after:next.next},mock);
+ assert.deepEqual(last.rows.map(row=>row.id),['103']);
+ assert.equal(last.next,null);
+});
+
+test('Meta post picker requests only an identity available through the selected account', async () => {
+ const {metaAssets}=await assets;
+ const media=[];
+ const mock=async input=>{
+  const url=new URL(input);
+  if(url.pathname.endsWith('/instagram_accounts'))return reply([{id:'740',username:'marca'}]);
+  if(url.pathname.endsWith('/740/media')){
+   media.push(url.pathname);
+   return reply([{id:'760',caption:'Anúncio de teste',media_type:'VIDEO',thumbnail_url:'https://scontent.cdninstagram.com/fixture.jpg'}]);
+  }
+  throw new Error('unexpected path '+url.pathname);
+ };
+ await assert.rejects(metaAssets(config,'act_200',{kind:'instagram_posts',instagram_id:'999'},mock),/perfil não está disponível/);
+ assert.equal(media.length,0);
+ const result=await metaAssets(config,'act_200',{kind:'instagram_posts',instagram_id:'740'},mock);
+ assert.equal(result.rows[0].label,'Anúncio de teste');
+ assert.equal(result.rows[0].thumbnail,'https://scontent.cdninstagram.com/fixture.jpg');
+});
+
+test('existing set settings expose the conversion and reject items from other ad accounts', async () => {
+ const {metaParentSettings}=await assets;
+ const mock=async()=>Response.json({id:'301',account_id:'200',campaign_id:'300',promotion:'private',destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',promoted_object:{page_id:'101'}});
+ assert.deepEqual(await metaParentSettings(config,'act_200','301','group',mock),{destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',page_id:'101'});
+ await assert.rejects(metaParentSettings(config,'act_201','301','group',mock),/conta selecionada/);
+});
+
+test('upload rejects mismatched data and sends image and video to the documented account edges', async () => {
+ const {metaUpload}=await assets;
+ const requests=[];
+ const hash='01'.repeat(16);
+ const mock=async(input,init)=>{
+  const url=new URL(input),isImage=url.pathname.endsWith('/adimages'),file=init.body.get(isImage?'filename':'source');
+  requests.push([url.hostname,url.pathname,file.name,init.redirect]);
+  return Response.json(isImage?{images:{'banner.png':{hash,url:'https://scontent.fbcdn.net/fixture.png'}}}:{id:'400'});
+ };
+ const png=new File([new Uint8Array([137,80,78,71,13,10,26,10])],'banner.png',{type:'image/png'});
+ const video=new File([new Uint8Array([0,0,0,12,102,116,121,112,109,112,52,50])],'video.mp4',{type:'video/mp4'});
+ await assert.rejects(metaUpload(config,'act_200',new File(['plain text'],'fake.png',{type:'image/png'}),mock),/não corresponde/);
+ assert.equal(requests.length,0);
+ assert.equal((await metaUpload(config,'act_200',png,mock)).id,hash);
+ assert.equal((await metaUpload(config,'act_200',video,mock)).processing,true);
+ assert.deepEqual(requests,[['graph.facebook.com','/v25.0/act_200/adimages','banner.png','error'],['graph-video.facebook.com','/v25.0/act_200/advideos','video.mp4','error']]);
+});

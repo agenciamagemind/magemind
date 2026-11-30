@@ -7,11 +7,18 @@ const levels = { campaign: 'campaigns', group: 'adsets', ad: 'ads' };
 const copiedFields = { campaign: 'copied_campaign_id', group: 'copied_adset_id', ad: 'copied_ad_id' };
 const objectives = ['OUTCOME_SALES', 'OUTCOME_TRAFFIC', 'OUTCOME_LEADS', 'OUTCOME_ENGAGEMENT', 'OUTCOME_AWARENESS', 'OUTCOME_APP_PROMOTION'];
 const categories = ['CREDIT', 'EMPLOYMENT', 'HOUSING', 'ISSUES_ELECTIONS_POLITICS', 'FINANCIAL_PRODUCTS_SERVICES'];
+const siteGoals = ['LANDING_PAGE_VIEWS','LINK_CLICKS','IMPRESSIONS','REACH'];
 const optimization = {
-  OUTCOME_SALES: ['OFFSITE_CONVERSIONS', 'VALUE'], OUTCOME_TRAFFIC: ['LANDING_PAGE_VIEWS', 'LINK_CLICKS'],
-  OUTCOME_LEADS: ['OFFSITE_CONVERSIONS'], OUTCOME_ENGAGEMENT: ['POST_ENGAGEMENT'], OUTCOME_AWARENESS: ['REACH', 'IMPRESSIONS']
+  OUTCOME_SALES: ['OFFSITE_CONVERSIONS','VALUE',...siteGoals], OUTCOME_TRAFFIC: siteGoals,
+  OUTCOME_LEADS: ['OFFSITE_CONVERSIONS',...siteGoals], OUTCOME_ENGAGEMENT: ['POST_ENGAGEMENT','OFFSITE_CONVERSIONS',...siteGoals],
+  OUTCOME_AWARENESS: ['REACH','IMPRESSIONS','AD_RECALL_LIFT']
 };
 const pixelGoals = ['OFFSITE_CONVERSIONS', 'VALUE'];
+const messagingDestinations = ['MESSENGER','WHATSAPP','INSTAGRAM_DIRECT'];
+const placements = ['facebook','instagram','messenger','audience_network'];
+const eventTypes = ['PURCHASE','LEAD','ADD_TO_CART','INITIATED_CHECKOUT','CONTENT_VIEW','COMPLETE_REGISTRATION'];
+const bidStrategies = ['LOWEST_COST_WITHOUT_CAP','LOWEST_COST_WITH_BID_CAP','COST_CAP'];
+const callsToAction = ['SHOP_NOW','LEARN_MORE','SIGN_UP','CONTACT_US','GET_OFFER','APPLY_NOW','SEND_MESSAGE','WHATSAPP_MESSAGE','INSTALL_MOBILE_APP','DOWNLOAD'];
 const campaignTags = 'utm_source={{site_source_name}}&utm_medium=paid_social&utm_campaign={{campaign.id}}&utm_term={{adset.id}}&utm_content={{ad.id}}';
 const campaignFind = 'id,account_id,name,objective,status,daily_budget,lifetime_budget,special_ad_categories';
 const groupFind = 'id,account_id,name,campaign_id,status,daily_budget,lifetime_budget,destination_type,optimization_goal,promoted_object';
@@ -49,6 +56,56 @@ const safeHttps = value => {
     return url.protocol === 'https:' && !url.username && !url.password ? url : null;
   } catch { return null; }
 };
+const optionalId=(value,caption)=>value?id(value,caption):null;
+const imageHash=value=>{
+  if(typeof value!=='string'||!/^[a-f0-9]{32}$/i.test(value))throw new MetaInputError('Selecione uma imagem da biblioteca da conta.');
+  return value;
+};
+const optionalText=(value,length)=>typeof value==='string'?value.trim().slice(0,length):'';
+const dateWindow=(input)=>{
+  const start=input.start?date(input.start):null,end=input.end?date(input.end):null;
+  if(input.start&&!start||input.end&&!end||end&&Date.parse(end)<=Math.max(Date.now(),Date.parse(start)||0)){
+    throw new MetaInputError('Confira as datas de início e término.');
+  }
+  return {start,end};
+};
+function audienceInput(input) {
+  const age_min=input.age_min==null?null:Number(input.age_min);
+  const age_max=input.age_max==null?null:Number(input.age_max);
+  const ages=[age_min,age_max].filter(value=>value!=null);
+  if(ages.some(value=>!Number.isInteger(value)||value<18||value>65)||age_min&&age_max&&age_min>age_max){
+    throw new MetaInputError('Confira o intervalo de idade, entre 18 e 65+.');
+  }
+  const platforms=input.publisher_platforms??[];
+  if(!Array.isArray(platforms)||platforms.some(value=>!placements.includes(value)))throw new MetaInputError('Selecione posicionamentos disponibilizados pela Meta.');
+  const gender=['male','female'].includes(input.gender)?input.gender:null;
+  return {countries:countries(input.countries),age_min,age_max,gender,platforms:[...new Set(platforms)],
+    advantage:input.advantage===true};
+}
+
+function allowedGoals(objective,destination){
+  if(messagingDestinations.includes(destination)){
+    if(objective==='OUTCOME_ENGAGEMENT'||objective==='OUTCOME_SALES'&&destination==='MESSENGER')return ['CONVERSATIONS','LINK_CLICKS'];
+    return ['OUTCOME_TRAFFIC','OUTCOME_SALES'].includes(objective)?['LINK_CLICKS','IMPRESSIONS','REACH']:[];
+  }
+  if(destination==='ON_AD'&&objective==='OUTCOME_LEADS')return ['LEAD_GENERATION'];
+  if(destination==='APP')return objective==='OUTCOME_APP_PROMOTION'?['APP_INSTALLS','LINK_CLICKS']:objective==='OUTCOME_TRAFFIC'?['LINK_CLICKS','REACH']:[];
+  if(objective==='OUTCOME_ENGAGEMENT'&&destination==='ON_PAGE')return ['PAGE_LIKES'];
+  if(objective==='OUTCOME_ENGAGEMENT'&&destination==='ON_VIDEO')return ['THRUPLAY'];
+  if(objective==='OUTCOME_ENGAGEMENT'&&destination==='ON_POST')return ['POST_ENGAGEMENT','REACH'];
+  return optimization[objective]||[];
+}
+
+function attributionWindow(input) {
+  if(input.attribution_click==null&&input.attribution_view==null)return [];
+  const windows=[];
+  for(const [event_type,value] of [['IMPRESSION',input.attribution_view],['CLICK_THROUGH',input.attribution_click]]){
+    const days=Number(value||0);
+    if(!(event_type==='CLICK_THROUGH'?[0,1,7]:[0,1]).includes(days))throw new MetaInputError('Selecione uma janela de atribuição válida.');
+    if(days)windows.push({event_type,window_days:days});
+  }
+  return windows;
+}
 
 export function metaCreateInput(input) {
   const { level } = input;
@@ -59,38 +116,65 @@ export function metaCreateInput(input) {
     if (!Array.isArray(input.special_categories) || input.special_categories.some(item => !categories.includes(item))) {
       throw new MetaInputError('Selecione uma categoria especial da Meta.');
     }
+    const budgetType=input.budget_type==='lifetime'?'lifetime':'daily';
+    const budget=input.budget_minor==null?null:cash(input.budget_minor);
+    const dateRange=budget&&budgetType==='lifetime'?dateWindow(input):{};
+    if(budget&&budgetType==='lifetime'&&!dateRange.end)throw new MetaInputError('Informe o término para usar orçamento total.');
     return {...base, objective:input.objective, special_categories:[...new Set(input.special_categories)],
       special_countries:input.special_categories.length ? countries(input.special_countries) : [],
-      daily_budget:input.budget_minor == null ? null : cash(input.budget_minor)};
+      budget_type:budgetType,budget_minor:budget, ...dateRange};
   }
   const parent = id(input.parent_id, 'Selecione o item pai nesta conta.');
   if (level === 'group') {
-    const start = input.start ? date(input.start) : null, end = input.end ? date(input.end) : null;
-    if ((input.start && !start) || (input.end && !end) || (end && Date.parse(end) <= Math.max(Date.now(), Date.parse(start) || 0))) {
-      throw new MetaInputError('Confira as datas de início e término do conjunto.');
-    }
+    const {start,end}=dateWindow(input);
     if (input.budget_type === 'lifetime' && !end) throw new MetaInputError('Informe o término para usar orçamento total.');
-    return {...base,parent, countries:countries(input.countries), start, end,
+    const dest=input.destination_type||null;
+    if(dest&&!['WEBSITE','ON_AD','ON_POST','ON_VIDEO','ON_PAGE','APP',...messagingDestinations].includes(dest))throw new MetaInputError('Selecione um local de conversão disponível.');
+    const bidding=input.bid_strategy||bidStrategies[0];
+    if(!bidStrategies.includes(bidding))throw new MetaInputError('Selecione uma estratégia de lance válida.');
+    const bid=bidding===bidStrategies[0]?null:cash(input.bid_minor);
+    return {...base,parent,audience:audienceInput(input),start,end,destination:dest,bidding,bid,
       budget_type:input.budget_type==='lifetime'?'lifetime':'daily',
       budget_minor:input.budget_minor == null ? null : cash(input.budget_minor),
       optimization: typeof input.optimization === 'string' ? input.optimization : '',
-      pixel_id:input.pixel_id ? id(input.pixel_id, 'Informe um ID de pixel válido para o conjunto.') : null};
+      pixel_id:optionalId(input.pixel_id,'Selecione um conjunto de dados.'),
+      conversion_event:eventTypes.includes(input.conversion_event)?input.conversion_event:null,
+      page_id:optionalId(input.page_id,'Selecione a Página do conjunto.'),
+      app_id:optionalId(input.app_id,'Selecione um aplicativo da conta.'),
+      app_store:safeHttps(input.app_store)?.href||null,
+      attribution:attributionWindow(input)};
   }
+  const instagram_user_id=optionalId(input.instagram_id,'Selecione um perfil do Instagram.');
   if (input.creative_type === 'post') {
     if (typeof input.post_id !== 'string' || !/^\d{1,40}_\d{1,40}$/.test(input.post_id)) {
-      throw new MetaInputError('Informe o ID da publicação no formato ID da Página_ID da publicação.');
+      throw new MetaInputError('Selecione uma publicação disponível da Página.');
     }
     return {...base,parent,post_id:input.post_id};
   }
-  if (input.creative_type === 'image') {
+  if(input.creative_type==='instagram_post'){
+    if(!instagram_user_id)throw new MetaInputError('Selecione um perfil do Instagram.');
+    return {...base,parent,instagram_user_id,page_id:optionalId(input.page_id,'Selecione uma Página válida.'),source_instagram_media_id:id(input.post_id,'Selecione uma publicação do Instagram.')};
+  }
+  if (['image','video','carousel'].includes(input.creative_type)) {
     const destination = safeHttps(input.destination);
-    if (!destination) throw new MetaInputError('Informe o endereço HTTPS da página de destino.');
-    if (typeof input.image_hash !== 'string' || !/^[a-f0-9]{32}$/i.test(input.image_hash)) throw new MetaInputError('Selecione uma imagem da biblioteca da conta.');
-    if (!['SHOP_NOW','LEARN_MORE','SIGN_UP','CONTACT_US','GET_OFFER','APPLY_NOW'].includes(input.cta)) throw new MetaInputError('Selecione uma chamada para ação.');
-    return {...base,parent,page_id:id(input.page_id,'Informe o ID da Página do Facebook.'),image_hash:input.image_hash,
-      destination:destination.href,headline:label(input.headline,'título'),message:String(input.message??'').trim().slice(0,5000),cta:input.cta};
+    const leadForm=optionalId(input.lead_form,'Selecione um formulário instantâneo.');
+    if(input.destination&&!destination)throw new MetaInputError('Informe o endereço HTTPS da página de destino.');
+    if (!callsToAction.includes(input.cta)) throw new MetaInputError('Selecione uma chamada para ação.');
+    const asset=input.creative_type==='video'?{video_id:id(input.video_id,'Selecione um vídeo da biblioteca da conta.')}:
+     input.creative_type==='carousel'?{carousel:carouselInput(input.carousel)}:{image_hash:imageHash(input.image_hash)};
+    const url_tags=optionalText(input.url_tags,1500).replace(/^\?/, '');
+    if(/[\r\n<>]|(?:access_token|appsecret_proof)=/i.test(url_tags))throw new MetaInputError('Confira os parâmetros de rastreamento da URL.');
+    return {...base,parent,page_id:id(input.page_id,'Selecione a Página do Facebook.'),instagram_user_id,...asset,
+      destination:destination?.href||null,headline:label(input.headline,'título'),message:optionalText(input.message,5000),cta:input.cta,leadForm,url_tags};
   }
   return {...base,parent,creative_id:id(input.creative_id, 'Selecione um criativo existente na conta.')};
+}
+
+function carouselInput(entries){
+  if(!Array.isArray(entries)||entries.length<2||entries.length>10)throw new MetaInputError('Selecione entre 2 e 10 imagens para o carrossel.');
+  const result=[...new Set(entries.map(imageHash))];
+  if(result.length!==entries.length)throw new MetaInputError('Escolha uma imagem diferente para cada cartão do carrossel.');
+  return result;
 }
 
 export function metaCopyInput(input) {
@@ -153,37 +237,83 @@ export async function metaCreate(config,account,request,fetcher=fetch) {
   if (level==='campaign') {
     Object.assign(fields,{objective:request.objective,buying_type:'AUCTION',special_ad_categories:request.special_categories});
     if(request.special_countries.length)fields.special_ad_category_country=request.special_countries;
-    if(request.daily_budget)Object.assign(fields,{daily_budget:request.daily_budget,bid_strategy:'LOWEST_COST_WITHOUT_CAP'});
+    if(request.budget_minor){
+      Object.assign(fields,{[request.budget_type+'_budget']:request.budget_minor,bid_strategy:'LOWEST_COST_WITHOUT_CAP'});
+      if(request.start)fields.start_time=request.start;
+      if(request.end)fields.stop_time=request.end;
+    }
     else fields.is_adset_budget_sharing_enabled=false;
   } else if (level==='group') {
     const campaign=await ownedObject(config,account,request.parent,campaignFind,fetcher);
-    const supported=optimization[campaign.objective]||[];
+    const destination=request.destination||
+      (['OUTCOME_SALES','OUTCOME_TRAFFIC','OUTCOME_LEADS'].includes(campaign.objective)?'WEBSITE':null);
+    const supported=allowedGoals(campaign.objective,destination);
     if(!supported.length)throw new MetaInputError('Este objetivo exige configuração adicional na Meta. Duplique um conjunto já configurado para reutilizá-lo.');
     const goal=request.optimization || supported[0];
     if(!supported.includes(goal))throw new MetaInputError('A otimização escolhida não combina com o objetivo desta campanha.');
-    if(pixelGoals.includes(goal)&&!request.pixel_id)throw new MetaInputError('Selecione o pixel para otimizar conversões no site.');
+    if(pixelGoals.includes(goal)&&!request.pixel_id)throw new MetaInputError('Selecione o conjunto de dados para otimizar conversões no site.');
     const campaignBudget=Number(campaign.daily_budget||campaign.lifetime_budget)>0;
     if(!campaignBudget&&!request.budget_minor)throw new MetaInputError('Informe o orçamento do conjunto. A campanha não tem orçamento próprio.');
     if(campaignBudget&&request.budget_minor)throw new MetaInputError('O orçamento já é definido na campanha. Deixe o orçamento do conjunto em branco.');
-    Object.assign(fields,{campaign_id:request.parent,billing_event:'IMPRESSIONS',optimization_goal:goal,
-      targeting:{geo_locations:{countries:request.countries},targeting_automation:{advantage_audience:0}}});
-    if(!campaignBudget)Object.assign(fields,{[request.budget_type+'_budget']:request.budget_minor,bid_strategy:'LOWEST_COST_WITHOUT_CAP'});
+    const {countries,age_min,age_max,gender,platforms,advantage}=request.audience;
+    const targeting={geo_locations:{countries},targeting_automation:{advantage_audience:advantage?1:0}};
+    if(!campaign.special_ad_categories?.length){
+      if(age_min!=null)targeting.age_min=age_min;
+      if(age_max!=null)targeting.age_max=age_max;
+      if(gender)targeting.genders=[gender==='male'?1:2];
+    }
+    if(platforms.length)targeting.publisher_platforms=platforms;
+    Object.assign(fields,{campaign_id:request.parent,billing_event:'IMPRESSIONS',optimization_goal:goal,targeting});
+    if(destination)fields.destination_type=destination;
+    if(!campaignBudget){
+      Object.assign(fields,{[request.budget_type+'_budget']:request.budget_minor,bid_strategy:request.bidding});
+      if(request.bid)fields.bid_amount=request.bid;
+    }
     if (pixelGoals.includes(goal)) {
       fields.destination_type='WEBSITE';
-      fields.promoted_object={pixel_id:request.pixel_id,custom_event_type:campaign.objective==='OUTCOME_LEADS'?'LEAD':'PURCHASE'};
+      fields.promoted_object={pixel_id:request.pixel_id,custom_event_type:request.conversion_event||(campaign.objective==='OUTCOME_LEADS'?'LEAD':'PURCHASE')};
+      if(request.attribution.length)fields.attribution_spec=request.attribution;
     }
-    if (campaign.objective==='OUTCOME_TRAFFIC') fields.destination_type='WEBSITE';
+    if(['LEAD_GENERATION','PAGE_LIKES'].includes(goal)||messagingDestinations.includes(destination)){
+      if(!request.page_id)throw new MetaInputError('Selecione a Página para este local de conversão.');
+      fields.promoted_object={page_id:request.page_id};
+    }
+    if(destination==='APP'){
+      if(!request.app_id||!request.app_store)throw new MetaInputError('Selecione o aplicativo e informe o endereço na loja de apps.');
+      fields.promoted_object={application_id:request.app_id,object_store_url:request.app_store};
+    }
     if(request.start)fields.start_time=request.start;
     if(request.end)fields.end_time=request.end;
   } else {
-    await ownedObject(config,account,request.parent,groupFind,fetcher);
+    const adSet=await ownedObject(config,account,request.parent,groupFind,fetcher);
     creativeId=request.creative_id;
     if(!creativeId){
-      const creative={name,url_tags:campaignTags};
+      const creative={name,url_tags:request.url_tags||campaignTags};
       if(request.post_id) creative.object_story_id=request.post_id;
-      else creative.object_story_spec={page_id:request.page_id,link_data:{image_hash:request.image_hash,
-        link:request.destination,name:request.headline,message:request.message,
-        call_to_action:{type:request.cta,value:{link:request.destination}}}};
+      else if(request.source_instagram_media_id){
+        creative.source_instagram_media_id=request.source_instagram_media_id;
+        creative.instagram_user_id=request.instagram_user_id;
+        if(request.page_id)creative.actor_id=request.page_id;
+      }else{
+        const page=request.page_id;
+        if(adSet.destination_type==='WEBSITE'&&!request.destination)throw new MetaInputError('Informe o endereço HTTPS da página de destino.');
+        const destination=request.destination||adSet.promoted_object?.object_store_url||'https://www.facebook.com/'+page;
+        const value=request.leadForm?{link:destination,lead_gen_form_id:request.leadForm}:{link:destination};
+        if(adSet.destination_type==='WHATSAPP')value.app_destination='WHATSAPP';
+        const call_to_action={type:request.cta,value};
+        const spec={page_id:page,...(request.instagram_user_id?{instagram_user_id:request.instagram_user_id}:{})};
+        if(request.video_id){
+          const thumbs=await metaRead(config,request.video_id+'/thumbnails',{fields:'uri,is_preferred',limit:'10'},fetcher);
+          const thumbnail=(thumbs.data||[]).find(x=>x.is_preferred)?.uri||thumbs.data?.[0]?.uri;
+          const image=safeHttps(thumbnail);
+          if(!image)throw new MetaInputError('O vídeo ainda está sendo processado. Aguarde a miniatura aparecer na Meta.');
+          spec.video_data={video_id:request.video_id,image_url:image.href,title:request.headline,message:request.message,call_to_action};
+        }else{
+          const media=request.carousel?{child_attachments:request.carousel.map(image_hash=>({image_hash,link:destination,name:request.headline}))}:{image_hash:request.image_hash};
+          spec.link_data={...media,link:destination,name:request.headline,message:request.message,call_to_action};
+        }
+        creative.object_story_spec=spec;
+      }
       creativeId=(await metaManagementPost(config,account+'/adcreatives',creative,fetcher)).id;
       if(!ids.test(creativeId))throw new Error('meta_update_unconfirmed');
     }

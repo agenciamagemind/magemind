@@ -21,6 +21,7 @@
     affiliates: {name: 'Indique e ganhe', preset: 24, sample: ['Convide um cliente', 'Suas indicações']}
   };
   const presetCount = 46;
+  const hiddenGalleryPresets = new Set([12, 35]);
   const presetSizes = {
     1: [1919, 1079], 3: [1622, 1080], 4: [2304, 1296], 5: [2304, 1646], 8: [2304, 1728],
     9: [1602, 1080], 11: [1888, 1080], 16: [1308, 736], 17: [1350, 1080], 18: [1620, 1080],
@@ -338,12 +339,11 @@
   }
 
   function galleryMarkup(preset, selected) {
-    return Array.from({length: presetCount}, (_, index) => {
-      const id = index + 1;
+    const available = Array.from({length: presetCount}, (_, index) => index + 1).filter(id => !hiddenGalleryPresets.has(id));
+    return available.map(id => {
       const label = 'Imagem ' + id + (id === preset ? ' · padrão desta seção' : '');
       return `<button type="button" class="mm-wallpaper-option" data-wallpaper="${id}" aria-label="${label}" aria-pressed="${id === selected}">
         <img src="assets/wallpapers/${id}-thumb.webp" alt="" loading="lazy" decoding="async">
-        <span aria-hidden="true">${id}</span>
       </button>`;
     }).join('');
   }

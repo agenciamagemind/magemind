@@ -9,7 +9,7 @@
   if(r.error){
    let detail;
    try{detail=await r.error.context.json();}catch{}
-   throw Object.assign(new Error(detail?.error||'Não foi possível concluir a conexão. Tente novamente.'),{code:detail?.code});
+   throw Object.assign(new Error(detail?.error||'Não foi possível concluir a conexão. Tente novamente.'),{code:detail?.code,httpStatus:r.error.context?.status});
   }
   return r.data;
  };

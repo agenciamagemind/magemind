@@ -14,6 +14,7 @@
  const catalog=window.MagemindTrackingProducts;
  const campaignColumns=window.MagemindCampaignColumns;
  const campaignManager=window.MagemindCampaignManager;
+ const metaEditor=window.MagemindMetaEditor;
  const checkoutProviders=Object.keys(window.MagemindWebhookConnectors);
  const adProviders=['meta','google','tiktok'];
  const adViews=new Map();
@@ -84,7 +85,7 @@
   const dialog=$('tracking-dialog');
   $('dialog-title').textContent=title;
   $('dialog-content').innerHTML=html;
-  dialog.classList.toggle('mm-glass',Boolean(dialog.querySelector('.mt-connections-panel,.mt-payment-fee,.mt-account-picker,.mt-order-detail,.mt-ad-detail,.mt-column-editor,.mt-manager-dialog,[data-form=cost]')));
+  dialog.classList.toggle('mm-glass',Boolean(dialog.querySelector('.mt-connections-panel,.mt-payment-fee,.mt-account-picker,.mt-order-detail,.mt-ad-detail,.mt-column-editor,.mt-manager-dialog,.mm-meta-platform,.mm-meta-start,.mm-meta-editor,[data-form=cost]')));
   dialog.scrollTop=0;
   if(dialog.open)window.focusDialogSurface(dialog);
   else window.openAccessibleDialog(dialog);
@@ -174,6 +175,37 @@
   if(toolbar.parentElement!==$('tracking-module'))content.before(toolbar);
   toolbar.removeAttribute('data-inline-filters');
  }
+ const campaignToolbar=document.createElement('div');
+ campaignToolbar.className='filters mt-ad-filters mt-compact-filters mt-campaign-toolbar';
+ campaignToolbar.hidden=true;
+ $('tracking-content').before(campaignToolbar);
+ campaignToolbar.innerHTML='<button type="button" class="primary mt-campaign-create" data-action="ad-create" aria-haspopup="dialog" hidden>'+
+  (campaignManager?.icons.plus||'+')+'<span>Criar</span></button><span data-campaign-period></span>'+
+  '<form class="search mt-campaign-search" role="search" autocomplete="off"><input id="campaign-search" name="campaign-query" type="search" inputmode="search" autocomplete="off" spellcheck="false" autocapitalize="none" data-lpignore="true" data-1p-ignore data-bwignore aria-label="Pesquisar campanha, conjunto ou anúncio" placeholder="Pesquisar campanha, conjunto ou anúncio"></form>'+
+  '<div class="mt-filter-actions" data-campaign-actions></div>';
+ let campaignToolbarScope='',campaignConnections=[];
+ function mountCampaignToolbar(visible,scope){
+  campaignToolbar.hidden=!visible;
+  if(!visible){
+   campaignToolbarScope='';
+   campaignConnections=[];
+   return;
+  }
+  const toolbar=$('tracking-toolbar'),periodSlot=campaignToolbar.querySelector('[data-campaign-period]');
+  if(toolbar.parentElement!==periodSlot)periodSlot.append(toolbar);
+  toolbar.setAttribute('data-inline-filters','');
+  campaignToolbar.querySelector('.mt-campaign-create').hidden=!canManageAds()||!metaEditor;
+  if(campaignToolbarScope!==scope){
+   campaignConnections=[];
+   $('campaign-search').value=state.search;
+   campaignToolbar.querySelector('[data-campaign-actions]').replaceChildren();
+   campaignToolbarScope=scope;
+  }
+ }
+ function setCampaignQuery(value){
+  state.search=value;
+  $('campaign-search').value=value;
+ }
  function replaceContent(el,html){
   const scrolls=[...el.querySelectorAll('.mt-ad-table-scroll')].map(node=>({platform:node.closest('[data-platform]').dataset.platform,left:node.scrollLeft,top:node.scrollTop}));
   const filters=el.querySelector('.mt-compact-filters');
@@ -209,15 +241,19 @@
   const subtitles=observer()?{campaigns:'Resultados e campanhas das operações dos clientes',orders:'Pedidos de todos os clientes e responsáveis',integrations:'Cobertura e situação das conexões dos clientes'}:{campaigns:'Desempenho e otimização dos seus anúncios',orders:'Vendas, pagamentos e informações dos compradores',integrations:'Contas de anúncios, checkouts e origem das vendas'};
   for(const [page,text] of Object.entries(subtitles)){const subtitle=$('pg-'+page)?.querySelector('.ph-sub');if(subtitle)subtitle.textContent=text;}
   if(activePage!=='pg-'+nativePage){$('tracking-module').hidden=true;return;}
-  const mount=state.tab==='settings'?$('settings-panel-tracking'):$('tracking-'+nativePage+'-mount');
-  if(!mount)return;mount.appendChild($('tracking-module'));$('tracking-module').hidden=false;
+  const mount=state.tab==='settings'?$('settings-panel-tracking'):$('tracking-'+nativePage+'-mount'),module=$('tracking-module');
+  if(!mount)return;
+  if(module.parentElement!==mount)mount.appendChild(module);
+  module.hidden=false;
   const toolbar=$('tracking-toolbar'), el=$('tracking-content'), scope=[DB.me.id,state.tab,state.workspace].join(':');
   toolbar.hidden=['settings','integrations','products'].includes(state.tab)||state.tab==='orders'&&!observer();
   toolbar.querySelector('.period-label').textContent=state.tab==='overview'?'Visão geral da sua operação':'Período e filtros da operação';
-  if(renderedScope!==scope)restoreTrackingToolbar();
+  const campaignVisible=state.tab==='ads'&&(!observer()||Boolean(state.admin_workspace));
+  if(renderedScope!==scope||!campaignVisible&&campaignToolbar.contains(toolbar))restoreTrackingToolbar();
+  mountCampaignToolbar(campaignVisible,scope);
   if(state.tab==='overview'){
    if(toolbar.parentElement!==$('dashboard-toolbar-mount'))$('dashboard-toolbar-mount').append(toolbar);
-  }else if(renderedScope!==scope||!el.contains(toolbar)){
+  }else if(!campaignVisible&&(renderedScope!==scope||!el.contains(toolbar))){
    restoreTrackingToolbar();
   }
   if(!el.childElementCount||renderedScope!==scope)el.innerHTML='<div class="stats-grid">'+[1,2,3,4].map(()=>'<div class="skeleton" aria-label="Carregando"></div>').join('')+'</div>';
@@ -226,7 +262,7 @@
    $('tracking-workspace-label').style.display='none';$('tracking-toolbar').removeAttribute('inert');$('tracking-toolbar').querySelector('.period-label').textContent='Acompanhamento das operações';
    const html=await window.MagemindTrackingAdmin.render({state,api,esc,money,dt,brand,button,select,table,pill,paginate,ads,ordersFilters,orderCards,detail,modal,render,goTo,setCatalog:rows=>{workspaces=rows;},catalog:()=>workspaces,selectOperation:op=>{state.workspace=op?.id||null;state.admin_workspace=op?.id||null;state.simulation_only=op?.simulation_only===true;state.search='';state.status='';state.provider='';state.page=1;}});
    if(version===requestVersion&&DB.me?.id===uid){replaceContent(el,html);pendingData=false;syncFingerprint='';syncStatus(version).catch(()=>{});}return;
-  }const status=await api('/onboarding');if(version!==requestVersion||DB.me?.id!==uid)return;setup=status;const html=await ({overview,orders,products:productList,ads,integrations,settings})[state.tab]();if(version!==requestVersion||DB.me?.id!==uid||state.tab==='overview'&&window.MagemindDashboard.isEditing())return;replaceContent(el,html);pendingData=false;syncFingerprint='';syncStatus(version).catch(()=>{});if(state.tab==='overview')window.MagemindDashboard.mount();$('tracking-toolbar').toggleAttribute('inert',Boolean(el.querySelector('.mt-connection-gate')));maybeCelebrate();}
+  }const status=options.campaignSearch&&setup?setup:await api('/onboarding');if(version!==requestVersion||DB.me?.id!==uid)return;setup=status;const html=await ({overview,orders,products:productList,ads,integrations,settings})[state.tab]();if(version!==requestVersion||DB.me?.id!==uid||state.tab==='overview'&&window.MagemindDashboard.isEditing())return;replaceContent(el,html);pendingData=false;syncFingerprint='';syncStatus(version).catch(()=>{});if(state.tab==='overview')window.MagemindDashboard.mount();$('tracking-toolbar').toggleAttribute('inert',Boolean(el.querySelector('.mt-connection-gate')));maybeCelebrate();}
   catch(e){if(version===requestVersion&&user)replaceContent(el,'<div class="error-state"><h2>Não foi possível carregar</h2><p>'+esc(e.message)+'</p>'+button('Tentar novamente','refresh')+'</div>');if(options.propagate)throw e;}
  }
  async function syncStatus(version){
@@ -271,7 +307,7 @@
   try{if(await ready()&&!observer()&&['overview','ads'].includes(state.tab)&&state.workspace&&window.MagemindTrackingBackend?.edge)await window.MagemindTrackingBackend.edge({action:'queue_ads_sync',workspace:state.workspace});await render();}
   catch(e){if(options.propagate)throw e;toast(e.message);}finally{refreshingAds=false;$('tracking-refresh').removeAttribute('aria-busy');$('tracking-refresh').disabled=false;}
  }
- function route(page){adDetailRequest++;$('mobile-track-export').hidden=true;$('mobile-track-connections').hidden=true;closePeriod();clearTimeout(filterTimer);filterTimer=0;if(page!=='dashboard')restoreTrackingToolbar();if(page!=="dashboard")window.MagemindDashboard.leave();if(!window.trackingEnabled()||observer()&&['settings','dashboard','products'].includes(page)){$('tracking-module').hidden=true;return;}const tab=Object.keys(routes).find(k=>routes[k]===page);requestVersion++;if(!tab){$('tracking-module').hidden=true;return;}if(state.tab!==tab){state.page=1;state.search='';state.provider='';state.status='';if(observer()){state.admin_workspace=null;state.workspace=null;state.admin_sort=tab==='ads'?'spend':'newest';}}state.tab=tab;render();}
+ function route(page){adDetailRequest++;$('mobile-track-export').hidden=true;$('mobile-track-connections').hidden=true;closePeriod();clearTimeout(filterTimer);filterTimer=0;if(page!=='dashboard'&&page!=='campaigns')restoreTrackingToolbar();if(page!=="dashboard")window.MagemindDashboard.leave();if(!window.trackingEnabled()||observer()&&['settings','dashboard','products'].includes(page)){$('tracking-module').hidden=true;return;}const tab=Object.keys(routes).find(k=>routes[k]===page);requestVersion++;if(!tab){$('tracking-module').hidden=true;return;}if(state.tab!==tab){campaignToolbarScope='';state.page=1;state.search='';state.provider='';state.status='';if(observer()){state.admin_workspace=null;state.workspace=null;state.admin_sort=tab==='ads'?'spend':'newest';}}state.tab=tab;render();}
  async function overview(){
   const uid=user.user_id,w=state.workspace,[data,series]=await Promise.all([api('/dashboard'),api('/revenue-series')]);data.revenue_series=series;
   if(user?.user_id!==uid||state.workspace!==w||window.MagemindDashboard.isEditing())return '';
@@ -305,15 +341,17 @@
  const canManageAds=()=>!observer()&&['owner','admin'].includes(workspace()?.role);
  const writableMeta=account=>Boolean(account?.connected&&account.mode!=='simulated'&&account.management_access!==false&&
   window.MagemindIntegrationHealth.integrationHealth(account).kind!=='authorization');
- const selectAdRow=(row,view)=>Boolean(view.accounts.some(account=>account.account_id===row.account_id&&writableMeta(account))&&
+ const writableAdRow=(row,view)=>Boolean(row.provider==='meta'&&canManageAds()&&!state.simulation_only&&view.accounts.some(account=>account.account_id===row.account_id&&writableMeta(account))&&
    (!row.provider_status||['ACTIVE','PAUSED'].includes(row.provider_status)));
- const selectedAds=view=>view.visible.filter(row=>view.checked.has(adKey(row))&&selectAdRow(row,view));
+ const selectedAds=view=>view.visible.filter(row=>view.checked.has(adKey(row)));
  function syncAdSelection(section){
   const view=campaignView(section.dataset.platform);
   if(!section.querySelector('[data-ad-selection-count]'))return;
-  const rows=selectedAds(view),eligible=view.visible.filter(row=>selectAdRow(row,view)).length;
-  const header=section.querySelector('[data-ad-selection-all]');
-  if(header){header.checked=eligible>0&&rows.length===eligible;header.indeterminate=rows.length>0&&rows.length<eligible;}
+  const rows=selectedAds(view),total=view.visible.length,writable=rows.filter(row=>writableAdRow(row,view));
+  for(const header of section.querySelectorAll('[data-ad-selection-all]')){
+   header.checked=total>0&&rows.length===total;
+   header.indeterminate=rows.length>0&&rows.length<total;
+  }
   for(const checkbox of section.querySelectorAll('[data-ad-selection]')){
    checkbox.checked=view.checked.has(checkbox.dataset.adSelection);
    checkbox.closest('tr').classList.toggle('mt-ad-selected',checkbox.checked);
@@ -321,8 +359,10 @@
   const bar=section.querySelector('.mt-ad-selection-bar');
   bar.hidden=!rows.length;
   bar.querySelector('[data-ad-selection-count]').textContent=rows.length+(rows.length===1?' selecionado':' selecionados');
-  bar.querySelector('[data-action="ad-bulk-active"]').disabled=!rows.some(row=>row.status!=='ACTIVE');
-  bar.querySelector('[data-action="ad-bulk-pause"]').disabled=!rows.some(row=>row.status!=='PAUSED');
+  for(const [action,disabled] of [['ad-duplicate',!writable.length],['ad-bulk-active',!writable.some(row=>row.status!=='ACTIVE')],['ad-bulk-pause',!writable.some(row=>row.status!=='PAUSED')]]){
+   const button=bar.querySelector('[data-action="'+action+'"]');
+   if(button)button.disabled=disabled;
+  }
  }
  function adManagerScope(view){
   return {workspace:state.workspace,level:view.level,parentId:view.parent||null,
@@ -335,20 +375,26 @@
   modal,
   isCurrent:scope=>state.tab==='ads'&&state.workspace===scope.workspace,
   setStatus:setAdRowStatus,
-  async created(scope,result,integration){
-   const account=scope.accounts.find(item=>item.id===integration)?.account_id;
-   const view=scope.view,{level}=result;
-   view.accountIds=account?[account]:[];
-   view.delivery='';state.search='';view.checked.clear();
-   view.level=level==='campaign'?'group':'ad';
-   view.parent=level==='ad'?result.parent:result.id;view.account=account||'';
-   metaReports.clear();
-   await render();
-   toast((level==='campaign'?'Campanha':level==='group'?'Conjunto':'Anúncio')+' '+(level==='campaign'?'criada':'criado')+' com a veiculação pausada.');
-  },
   async changed(scope,outcomes){
    for(const item of outcomes)if(['done','pending'].includes(item.state))scope.view.checked.delete(adKey(item.row));
    metaReports.clear();await render();
+  }
+ });
+ metaEditor?.configure({
+  modal,
+  isCurrent:scope=>state.tab==='ads'&&state.workspace===scope.workspace,
+  edge:input=>window.MagemindTrackingBackend.edge(input),
+  showPlatforms:scope=>metaEditor.open(scope,adProviders,campaignConnections),
+  async created(scope,results,integration){
+   const account=scope.accounts.find(item=>item.id===integration)?.account_id;
+   const view=scope.view,result=results.at(-1);
+   view.accountIds=account?[account]:[];
+   view.delivery='';setCampaignQuery('');view.checked.clear();
+   view.level=result.level;
+   view.parent=result.parent||'';view.account=account||'';
+   metaReports.clear();
+   await render();
+   toast(results.length===1?'Item criado na Meta com veiculação pausada.':results.length+' itens criados na Meta com veiculação pausada.');
   }
  });
  const adMetrics=[['spend_minor','Valor gasto'],['checkout_purchases','Vendas'],['cpa','CPA'],['impressions','Impressões'],['clicks','Cliques'],['ctr','CTR']];
@@ -431,9 +477,15 @@
    (editUrl?'<div class="mt-manager-footer"><a class="btn btn-ghost" href="'+esc(editUrl)+'" target="_blank" rel="noopener noreferrer">Abrir no Gerenciador de Anúncios ↗</a></div>':'')+'</div>');
  }
  async function ads(){
+  const version=requestVersion;
   const [d,opts,integrations]=await Promise.all([api('/ad-management'),api('/ad-options'),api('/integrations')]);
+  if(version!==requestVersion)return '';
   const connected=integrations.filter(i=>adProviders.includes(i.provider)&&i.connected&&!i.account_id.startsWith('oauth:'));
-   const canManage=canManageAds();
+  campaignConnections=connected;
+  const canManage=canManageAds();
+  const actions=campaignToolbar.querySelector('[data-campaign-actions]');
+  const controls=canManage?connections.campaignControl(connected):'';
+  if(actions.innerHTML!==controls)actions.innerHTML=controls;
   if(observer()&&!connected.length)return '<div class="mt-admin-empty"><div class="mt-connect-brands">'+adProviders.map(p=>brand.logo(p)).join('')+'</div><h3>Esta operação ainda não tem contas de anúncios conectadas</h3><p>As campanhas aparecerão aqui quando o responsável conectar uma conta.</p></div>';
   const platformHeading=p=>brand.logo(p)+'<h2>'+brand.name(p)+'</h2>';
   if(!connected.length)return connectionGate('campaign',adProviders,
@@ -477,6 +529,7 @@
     const requested={...campaignColumns.reportFields(customized?campaignColumns.columns(layout,initial):[]),include_conversions:customized};
     const scopes=accounts.filter(account=>entries.some(row=>row.account_id===account.account_id));
     const reports=await campaignMetaReports(scopes,level,requested);
+    if(version!==requestVersion)return '';
     reportUnavailable=[...reports.values()].some(report=>report.error);
     entries=entries.map(row=>{
      const ancestor=entityIndex.get([p,row.account_id,row.parent_id].join(':'));
@@ -504,9 +557,8 @@
    };
    entries.sort(compare);
    view.visible=entries;
-   const eligible=writable?entries.filter(row=>selectAdRow(row,view)):[];
-   const eligibleIds=new Set(eligible.map(adKey));
-   for(const key of view.checked)if(!eligibleIds.has(key))view.checked.delete(key);
+   const knownIds=new Set(view.nodes.map(adKey));
+   for(const key of view.checked)if(!knownIds.has(key))view.checked.delete(key);
    const countLabel=entries.length===1?singular:plural;
    const totals={};
    for(const key of ['checkout_purchases','impressions','clicks'])totals[key]=entries.every(row=>row[key]==null)?null:entries.reduce((sum,row)=>sum+Number(row[key]??0),0);
@@ -540,26 +592,26 @@
    const breadcrumb=parent?'<nav class="mt-ad-breadcrumb" aria-label="Hierarquia de anúncios">'+button('Campanhas','ad-root')+
     '<span aria-hidden="true">›</span>'+(ancestor?button(esc(ancestor.name),'ad-drill',crumbAttrs(ancestor))+'<span aria-hidden="true">›</span>':'')+
     '<span aria-current="page" title="'+esc(parent.name)+'">'+esc(parent.name)+'</span></nav>':'';
-   const createLabel=level==='campaign'?'Criar campanha':level==='group'?'Criar conjunto':'Criar anúncio';
-   const actions=writable?'<div class="mt-manager-heading-actions">'+button('Atividade','ad-changes','aria-label="Atividade de campanhas"')+
-    button(campaignManager.icons.plus+'<span>'+createLabel+'</span>','ad-create','aria-haspopup="dialog"',true)+'</div>':
+   const actions=writable?'<div class="mt-manager-heading-actions">'+button('Atividade','ad-changes','aria-label="Atividade de campanhas"')+'</div>':
     manager?'<div class="mt-manager-heading-actions">'+button('Permissões da conta','campaign-connections')+'</div>':'';
-   const selectionBar=writable?'<div class="mt-ad-selection-bar" hidden><strong data-ad-selection-count></strong><div>'+
+   const selectionBar='<div class="mt-ad-selection-bar" hidden><strong data-ad-selection-count></strong><div>'+(writable?
     button(campaignManager.icons.copy+'<span>Duplicar</span>','ad-duplicate','aria-haspopup="dialog"')+
     button(campaignManager.icons.play+'<span>Ativar</span>','ad-bulk-active','aria-haspopup="dialog"')+
-    button(campaignManager.icons.pause+'<span>Pausar</span>','ad-bulk-pause','aria-haspopup="dialog"')+
-    button('Limpar','ad-selection-clear','aria-label="Limpar seleção"')+'</div></div>':'';
+    button(campaignManager.icons.pause+'<span>Pausar</span>','ad-bulk-pause','aria-haspopup="dialog"'):'')+
+    button('Limpar','ad-selection-clear','aria-label="Limpar seleção"')+'</div></div>';
+   const selectAll='<input type="checkbox" data-ad-selection-all aria-label="Selecionar todos os itens visíveis">';
+   const mobileSelection=entries.length?'<label class="mt-ad-mobile-selection">'+selectAll+'<span>Selecionar todos</span></label>':'';
    const widths=customized?cols.map(column=>campaignColumns.geometry(layout,column)):[];
-   const tableWidth=widths.reduce((width,size)=>width+size,writable?42:0);
-   const colgroup=customized?'<colgroup>'+(writable?'<col style="width:42px">':'')+widths.map(size=>'<col style="width:'+size+'px">').join('')+'</colgroup>':'';
-   const selectionHeader=writable?'<th class="mt-ad-selection-cell" scope="col"><input type="checkbox" data-ad-selection-all aria-label="Selecionar todos os itens visíveis" '+(eligible.length?'':'disabled')+'></th>':'';
-   const selectionCell=row=>writable?'<td class="mt-ad-selection-cell">'+(eligibleIds.has(adKey(row))?
-    '<input type="checkbox" data-ad-selection="'+esc(adKey(row))+'" aria-label="'+esc('Selecionar '+row.name)+'" '+(view.checked.has(adKey(row))?'checked':'')+'>':'')+'</td>':'';
+   const tableWidth=widths.reduce((width,size)=>width+size,42);
+   const colgroup=customized?'<colgroup><col style="width:42px">'+widths.map(size=>'<col style="width:'+size+'px">').join('')+'</colgroup>':'';
+   const selectionHeader='<th class="mt-ad-selection-cell" scope="col">'+selectAll+'</th>';
+   const selectionCell=row=>'<td class="mt-ad-selection-cell"><label class="mt-ad-select-target">'+
+    '<input type="checkbox" data-ad-selection="'+esc(adKey(row))+'" aria-label="'+esc('Selecionar '+row.name)+'" '+(view.checked.has(adKey(row))?'checked':'')+'></label></td>';
    const header=(column,index)=>{
     const {key,label}=column;
     const sortLabel=sort===key?(direction==='asc'?'ascending':'descending'):'none';
     const control=key==='status'&&!customized?esc(label):'<button type="button" data-action="ad-sort" data-sort="'+esc(key)+'" title="'+esc(column.description||label)+'">'+esc(label)+' <span aria-hidden="true">'+(sort===key?(direction==='asc'?'↑':'↓'):'↕')+'</span></button>';
-    const resizer=customized?'<span role="separator" tabindex="0" aria-orientation="vertical" aria-label="Largura da coluna '+esc(label)+'" aria-valuemin="'+campaignColumns.minWidth+'" aria-valuemax="'+campaignColumns.maxWidth+'" aria-valuenow="'+widths[index]+'" class="mt-column-resize" data-column-resize="'+esc(key)+'" data-column-index="'+(index+(writable?1:0))+'"></span>':'';
+    const resizer=customized?'<span role="separator" tabindex="0" aria-orientation="vertical" aria-label="Largura da coluna '+esc(label)+'" aria-valuemin="'+campaignColumns.minWidth+'" aria-valuemax="'+campaignColumns.maxWidth+'" aria-valuenow="'+widths[index]+'" class="mt-column-resize" data-column-resize="'+esc(key)+'" data-column-index="'+(index+1)+'"></span>':'';
     return '<th scope="col" data-ad-column="'+esc(key)+'" aria-sort="'+sortLabel+'">'+control+resizer+'</th>';
    };
    const cell=(row,column)=>{
@@ -572,21 +624,17 @@
    };
    return '<section class="mt-platform-group mt-platform-'+p+' mt-ad-manager" data-platform="'+p+'">'+
     '<header class="mt-platform-heading">'+heading+'<span class="mt-platform-count">'+entries.length+' '+countLabel.toLowerCase()+'</span>'+actions+'</header>'+
-    '<div class="mt-platform-tools">'+tabs+filters+columnsButton+breadcrumb+'</div>'+selectionBar+
+    '<div class="mt-platform-tools">'+tabs+filters+columnsButton+breadcrumb+'</div>'+mobileSelection+selectionBar+
     (reportUnavailable?'<p class="mt-column-report-status" role="status">Usando os dados da última sincronização da Meta.</p>':'')+
     (entries.length?'<div class="mt-ad-table-scroll" tabindex="0" role="region" aria-label="'+plural+' · '+brand.name(p)+'">'+
-    '<table class="mt-ad-table'+(customized?' mt-ad-custom-columns':'')+(writable?' mt-ad-with-selection':'')+'" role="table" data-mobile-table="scroll"'+
+    '<table class="mt-ad-table mt-ad-with-selection'+(customized?' mt-ad-custom-columns':'')+'" role="table" data-mobile-table="scroll"'+
      (customized?' style="width:'+tableWidth+'px;min-width:'+tableWidth+'px"':'')+'>'+colgroup+'<thead role="rowgroup"><tr role="row">'+selectionHeader+cols.map(header).join('')+
     '</tr></thead><tbody role="rowgroup">'+entries.map(row=>'<tr role="row" class="mt-ad-row" data-campaign-row>'+selectionCell(row)+cols.map(column=>cell(row,column)).join('')+'</tr>').join('')+
-    '</tbody><tfoot role="rowgroup"><tr role="row">'+(writable?'<td class="mt-ad-selection-cell"></td>':'')+cols.map(column=>column.key==='name'?'<th scope="row" data-ad-column="name" title="Totais das linhas filtradas, com valores monetários na moeda da conta.">Total · '+entries.length+'</th>':
+    '</tbody><tfoot role="rowgroup"><tr role="row"><td class="mt-ad-selection-cell"></td>'+cols.map(column=>column.key==='name'?'<th scope="row" data-ad-column="name" title="Totais das linhas filtradas, com valores monetários na moeda da conta.">Total · '+entries.length+'</th>':
      '<td role="cell" data-ad-column="'+esc(column.key)+'" data-label="'+esc(column.label)+'">'+(column.key==='status'?'':formatTotal(column))+'</td>').join('')+
     '</tr></tfoot></table></div>':'<p class="mt-platform-empty">Nenhum resultado para os filtros selecionados.</p>')+'</section>';
   }))).join('');
-  const compact=!observer();
-  return '<div class="filters mt-ad-filters'+(compact?' mt-compact-filters':'')+'">'+(compact?'<span data-tracking-toolbar></span>':'')+
-    '<form class="search mt-campaign-search" role="search" autocomplete="off"><input id="tracking-search" name="campaign-query" type="search" inputmode="search" autocomplete="off" spellcheck="false" autocapitalize="none" data-lpignore="true" data-1p-ignore data-bwignore aria-label="Pesquisar campanha, conjunto ou anúncio" value="'+esc(state.search)+'" placeholder="Pesquisar campanha, conjunto ou anúncio"></form>'+
-    (compact?(canManage?'<div class="mt-filter-actions">'+connections.campaignControl(connected)+'</div>':''):button('Aplicar','filter'))+
-    '</div>'+groups;
+  return groups;
  }
  function integrationRecord(i){
   const p=i.provider,checkout=checkoutProviders.includes(p);
@@ -813,7 +861,7 @@
   void render();
  });
  async function action(name,el){
-  if(observer()){if(name==='meta-platform')return connections.platform();if(name.startsWith('admin-'))return window.MagemindTrackingAdmin.action(name,el);if(!['filter','refresh','prev','next','ad-level','ad-sort','ad-drill','ad-root','ad-detail','ad-columns','dialog-close','welcome-close'].includes(name))throw new Error('Este painel permite apenas visualizar as operações.');}
+  if(observer()){if(name==='meta-platform')return connections.platform();if(name.startsWith('admin-'))return window.MagemindTrackingAdmin.action(name,el);if(!['filter','refresh','prev','next','ad-level','ad-sort','ad-drill','ad-root','ad-detail','ad-columns','ad-selection-clear','dialog-close','welcome-close'].includes(name))throw new Error('Este painel permite apenas visualizar as operações.');}
   if(name.startsWith('catalog-'))return catalog.action(name,el,catalogContext());
   if(name.startsWith('campaign-')){
    if(!['owner','admin'].includes(workspace()?.role))throw new Error('Somente os responsáveis pela operação podem gerenciar as conexões.');
@@ -871,15 +919,15 @@
   if(name==='customer')return customerDetail(el.dataset.id);
   const platform=el.dataset.provider||el.closest('[data-platform]')?.dataset.platform;
   if(name==='ad-detail')return adDetail(platform,el.dataset.account,el.dataset.entity);
-  if(['ad-create','ad-duplicate','ad-changes','ad-bulk-active','ad-bulk-pause','ad-selection-clear'].includes(name)){
+  if(name==='ad-selection-clear'){
+   campaignView(platform).checked.clear();return syncAdSelection(el.closest('[data-platform]'));
+  }
+  if(['ad-create','ad-duplicate','ad-changes','ad-bulk-active','ad-bulk-pause'].includes(name)){
    if(!canManageAds()||!campaignManager)throw new Error('A operação permite apenas visualização.');
    const view=campaignView('meta'),scope=adManagerScope(view);
-   if(name==='ad-create')return campaignManager.createForm(scope);
+   if(name==='ad-create')return metaEditor.open(scope,adProviders,campaignConnections);
    if(name==='ad-changes')return campaignManager.changes(scope);
-   if(name==='ad-selection-clear'){
-    view.checked.clear();return syncAdSelection(el.closest('[data-platform]'));
-   }
-   const rows=selectedAds(view);
+   const rows=selectedAds(view).filter(row=>writableAdRow(row,view));
    if(!rows.length)return;
    if(name==='ad-duplicate')return campaignManager.duplicateForm(scope,rows);
    const target=name==='ad-bulk-active'?'ACTIVE':'PAUSED';
@@ -904,7 +952,7 @@
     view.account=el.dataset.account;
     view.parent=el.dataset.entity;
     view.level=el.dataset.level==='campaign'?'group':'ad';
-    view.checked.clear();view.delivery='';state.search='';
+    view.checked.clear();view.delivery='';setCampaignQuery('');
     if($('tracking-dialog').open)$('tracking-dialog').close();
    }else{
     const level=name==='ad-root'?'campaign':el.dataset.level;
@@ -965,7 +1013,7 @@
   const form=e.target.closest('.mt-root [data-form]');if(!form)return;e.preventDefault();const btn=form.querySelector('button[type=submit],button.primary');btn.disabled=true;
   try{
    const data=Object.fromEntries(new FormData(form)),type=form.dataset.form;
-   if(['meta-creation','meta-duplicate','meta-bulk-status'].includes(type))return await campaignManager.submit(form,type);
+   if(['meta-duplicate','meta-bulk-status'].includes(type))return await campaignManager.submit(form,type);
    if(type.startsWith('catalog-')){
     await catalog.submit(type,form,data,catalogContext());
     return;
@@ -1041,19 +1089,34 @@
   return render();
  }
  function applyClientFilters(){applyFilters().catch(error=>toast(error.message,'err'));}
+ function applyCampaignSearch(){
+  clearTimeout(filterTimer);filterTimer=0;
+  if(state.tab!=='ads'||campaignToolbar.hidden)return;
+  const value=$('campaign-search').value.trim();
+  if(state.search===value)return;
+  state.search=value;
+  void render({campaignSearch:true});
+ }
  document.addEventListener('submit',event=>{
   if(!event.target.matches('.mt-campaign-search'))return;
-  event.preventDefault();applyClientFilters();
+  event.preventDefault();applyCampaignSearch();
  });
  document.addEventListener('keydown',event=>{
   if(event.target.id!=='tracking-search'||event.key!=='Enter'||event.isComposing)return;
   event.preventDefault();applyClientFilters();
  });
  document.addEventListener('input',event=>{
+  if(event.target.id==='campaign-search'&&!event.isComposing){
+   clearTimeout(filterTimer);
+   filterTimer=setTimeout(applyCampaignSearch,220);
+   return;
+  }
   if(event.target.id!=='tracking-search'||!event.target.closest('.mt-compact-filters,.mt-catalog-toolbar')||event.isComposing)return;
   clearTimeout(filterTimer);
   filterTimer=setTimeout(applyClientFilters,260);
  });
+ $('campaign-search').addEventListener('compositionstart',()=>{clearTimeout(filterTimer);filterTimer=0;});
+ for(const event of ['search','compositionend'])$('campaign-search').addEventListener(event,applyCampaignSearch);
  $('tracking-currency').addEventListener('change',()=>{state.currency=$('tracking-currency').value;state.page=1;render();});
  const periodPopover=bindAnchoredPopover($('tracking-period-popover'),$('tracking-period-toggle'));
  function closePeriod(){periodPopover.close();}
@@ -1081,6 +1144,7 @@
  });
  $('close-dialog').addEventListener('click',()=>finishCostFlow());
  $('tracking-dialog').addEventListener('cancel',event=>{
+  if($('close-dialog').disabled){event.preventDefault();return;}
   if(!costFlow?.finish)return;
   event.preventDefault();
   finishCostFlow();
@@ -1090,11 +1154,13 @@
  });
  document.addEventListener('change',event=>{
   const checkbox=event.target;
-  if(checkbox.matches('[data-ad-selection],[data-ad-selection-all]')&&state.tab==='ads'&&canManageAds()){
+  if(checkbox.matches('[data-ad-selection],[data-ad-selection-all]')&&state.tab==='ads'){
    const section=checkbox.closest('[data-platform]'),view=campaignView(section.dataset.platform);
    if(checkbox.matches('[data-ad-selection-all]')){
-    view.checked.clear();
-    if(checkbox.checked)for(const row of view.visible)if(selectAdRow(row,view))view.checked.add(adKey(row));
+    for(const row of view.visible){
+     if(checkbox.checked)view.checked.add(adKey(row));
+     else view.checked.delete(adKey(row));
+    }
    }else if(checkbox.checked)view.checked.add(checkbox.dataset.adSelection);
    else view.checked.delete(checkbox.dataset.adSelection);
    syncAdSelection(section);

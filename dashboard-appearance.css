@@ -373,17 +373,6 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 .mm-wallpaper-option:hover { border-color: var(--accent-line); }
 .mm-wallpaper-option[aria-pressed="true"] { border: 2px solid var(--accent); }
 .mm-wallpaper-option img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
-.mm-wallpaper-option[data-wallpaper] span {
-  position: absolute;
-  inset: auto auto 5px 5px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: #111b;
-  color: #fff;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-.mm-wallpaper-option[aria-pressed="true"] span { background: var(--accent); color: var(--accent-ink); }
 .mm-wallpaper-upload { display: grid; place-content: center; justify-items: center; gap: 6px; padding: 5px; border-style: dashed; font: inherit; font-size: 11px; line-height: 1.25; }
 .mm-wallpaper-upload svg { color: var(--accent-text); }
 .mm-gallery-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 32px; }
@@ -595,4 +584,53 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
     width: clamp(104px,33vw,152px); max-width: 100%; min-height: 40px; padding-inline: 8px;
     font-size: clamp(9px,2.55vw,11px); border-radius: 999px;
   }
+}
+
+:where(#app, dialog) input[type="checkbox"]:not([role="switch"]):not([hidden]) {
+  appearance: none; display: inline-grid; place-items: center; flex: none; vertical-align: middle;
+  width: 18px; height: 18px; min-height: 18px; padding: 0; border: 1px solid var(--border3, #747477);
+  border-radius: 6px; background: var(--bg3); color: var(--accent-ink); cursor: pointer;
+}
+:where(#app, dialog) input[type="checkbox"]:not([role="switch"]):checked,
+:where(#app, dialog) input[type="checkbox"]:not([role="switch"]):indeterminate {
+  background: var(--accent); border-color: var(--accent);
+}
+:where(#app, dialog) input[type="checkbox"]:not([role="switch"]):checked::before {
+  content: ''; width: 8px; height: 4px; border-left: 2px solid currentColor;
+  border-bottom: 2px solid currentColor; transform: translateY(-1px) rotate(-45deg);
+}
+:where(#app, dialog) input[type="checkbox"]:not([role="switch"]):indeterminate::before {
+  content: ''; width: 8px; height: 2px; border-radius: 2px; background: currentColor;
+}
+:where(#app, dialog) input[type="checkbox"]:not([role="switch"]):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 3px;
+}
+:where(#app, dialog) input[type="checkbox"]:not([role="switch"]):disabled { cursor: default; opacity: .42; }
+#app .mt-root .mt-ad-selection-cell input[type="checkbox"] { appearance: none; display: inline-grid; }
+#app .mt-root .mt-ad-table .mt-ad-select-target {
+  display: grid; place-items: center; width: 40px; height: 40px; margin: 0 auto; cursor: pointer;
+}
+#app .mt-root .mt-ad-table .mt-ad-selection-cell { width: 42px; min-width: 42px; max-width: 42px; }
+#app .mt-root .mt-ad-mobile-selection { display: none; }
+#app .mt-root .mt-campaign-toolbar[hidden], #app .mt-root .mt-campaign-create[hidden] { display: none; }
+.mt-campaign-toolbar [data-campaign-period] { display: contents; }
+#pg-campaigns .mt-root .mt-campaign-toolbar { align-items: center; }
+#pg-campaigns .mt-root .mt-campaign-create {
+  order: -2; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  border-radius: 999px; min-height: var(--filter-h, 42px); padding-inline: 16px; white-space: nowrap;
+}
+#pg-campaigns .mt-root .mt-campaign-toolbar .mt-campaign-search { min-width: 0; width: 100%; max-width: 380px; }
+#pg-campaigns .mt-root .mt-campaign-toolbar .mt-campaign-search:focus-within input { border-color: var(--accent); }
+@media (max-width: 900px) {
+  #pg-campaigns .mt-root .mt-campaign-toolbar { grid-template-columns: auto minmax(0, 1fr); }
+  #pg-campaigns .mt-root .mt-campaign-toolbar .mt-campaign-create { grid-column: 1; grid-row: 1; }
+  #pg-campaigns .mt-root .mt-campaign-toolbar #tracking-toolbar .mt-period-control { grid-column: 2; grid-row: 1; }
+  #pg-campaigns .mt-root .mt-campaign-toolbar:not(:has(.mt-campaign-create:not([hidden]))) #tracking-toolbar .mt-period-control { grid-column: 1 / -1; }
+  #pg-campaigns .mt-root .mt-campaign-toolbar .mt-campaign-search { grid-column: 1 / -1; max-width: none; }
+  #app .mt-root .mt-ad-mobile-selection {
+    display: flex; flex-direction: row; align-items: center; gap: 8px; min-height: 44px;
+    padding-inline: 11px; border-bottom: 1px solid var(--border); cursor: pointer;
+  }
+  #app .mt-root .mt-ad-with-selection tbody .mt-ad-selection-cell { inset: 5px auto auto 0; }
+  #app .mt-root .mt-ad-with-selection tbody td.mt-ad-name { padding-inline-start: 32px; }
 }
