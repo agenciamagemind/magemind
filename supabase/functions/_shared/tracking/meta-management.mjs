@@ -545,6 +545,25 @@ function copyResult(result,level){
   return null;
 }
 
+const copyIdentityRejected=error=>Number(error?.providerSubcode)===1815199&&error.providerStatus<500;
+
+async function copyAdWithCreative(config,account,request,fetcher){
+  const ad=await ownedObject(config,account,request.entity,
+    'id,account_id,name,status,configured_status,adset_id,creative{id},tracking_specs,conversion_domain,ad_schedule_start_time,ad_schedule_end_time',fetcher);
+  if(!ids.test(ad.creative?.id))throw new MetaInputError('A Meta não disponibilizou o criativo original para a cópia.');
+  const parent=request.parent||ad.adset_id;
+  const target=await ownedObject(config,account,parent,groupFind,fetcher);
+  if(!ids.test(target.campaign_id))throw new MetaInputError('Selecione um conjunto de anúncios nesta conta.');
+  const name=String(ad.name||'')+request.suffix;
+  const payload={name,adset_id:parent,creative:{creative_id:String(ad.creative.id)},status:'PAUSED'};
+  for(const field of ['tracking_specs','conversion_domain','ad_schedule_start_time','ad_schedule_end_time']){
+    if(ad[field]!=null)payload[field]=ad[field];
+  }
+  const response=await metaManagementPost(config,account+'/ads',payload,fetcher);
+  if(!ids.test(response.id))throw new Error('meta_update_unconfirmed');
+  return {id:String(response.id),level:'ad',name,parent,status:'PAUSED'};
+}
+
 export async function metaCopy(config,account,request,fetcher=fetch){
   const {level,entity,deep,parent,suffix}=request;
   const entityFields={campaign:campaignFind,group:groupFind,ad:'id,account_id,name,status,adset_id'};
@@ -555,23 +574,37 @@ export async function metaCopy(config,account,request,fetcher=fetch){
   if (level!=='ad') fields.deep_copy=deep;
   if(parent)fields[level==='group'?'campaign_id':'adset_id']=parent;
   const result={level,name:String(original.name||'')+suffix,parent:parent||(level==='group'?original.campaign_id:level==='ad'?original.adset_id:null),status:'PAUSED'};
+  const copyStructure=async(reuseCreatives)=>{
+    const kind=level==='campaign'?'group':'ad';
+    const sources=await copyTreeItems(config,entity,kind,fetcher);
+    const target=copyResult(await metaManagementPost(config,entity+'/copies',{...fields,deep_copy:false},fetcher),level);
+    if(!target)throw new Error('meta_update_unconfirmed');
+    if(!sources.length)return {...result,id:target};
+    return {...result,id:target,copy_plan:{tasks:sources.map(entity=>({entity,level:kind,parent:target,deep:kind==='group',suffix:''})),
+      failed:0,...(reuseCreatives?{reuseCreatives:true}:{})}};
+  };
   if (deep) {
     const children=await metaRead(config,entity+'/ads',{fields:'id',limit:'52',summary:'true'},fetcher);
     const count=Number(children.summary?.total_count??children.data?.length??0);
-    if(count>51 || children.paging?.next && !children.summary?.total_count){
-      const kind=level==='campaign'?'group':'ad';
-      const sources=await copyTreeItems(config,entity,kind,fetcher);
-      const target=copyResult(await metaManagementPost(config,entity+'/copies',{...fields,deep_copy:false},fetcher),level);
-      if(!target)throw new Error('meta_update_unconfirmed');
-      return {...result,id:target,copy_plan:{tasks:sources.map(entity=>({entity,level:kind,parent:target,deep:kind==='group',suffix:''})),failed:0}};
+    if(level==='group'&&count>3){
+      const platforms=metaPublisherPlatforms(original);
+      if(platforms.length===1&&platforms[0]==='facebook')return copyStructure(true);
     }
+    if(count>51 || children.paging?.next && !children.summary?.total_count)return copyStructure(level==='group');
     if(count>3){
       return {...result,provider_request:await submitCopies(config,account,[{entity,fields}],fetcher)};
     }
   }
-  const copied=copyResult(await metaManagementPost(config,entity+'/copies',fields,fetcher),level);
-  if(!copied)throw new Error('meta_update_unconfirmed');
-  return {...result,id:copied};
+  try{
+    const copied=copyResult(await metaManagementPost(config,entity+'/copies',fields,fetcher),level);
+    if(!copied)throw new Error('meta_update_unconfirmed');
+    return {...result,id:copied};
+  }catch(error){
+    if(!copyIdentityRejected(error))throw error;
+    if(level==='ad')return copyAdWithCreative(config,account,{...request,parent:result.parent},fetcher);
+    if(level==='group'&&deep)return copyStructure(true);
+    throw error;
+  }
 }
 
 async function copyTreeItems(config,entity,level,fetcher){
@@ -612,6 +645,7 @@ export async function advanceMetaCopy(config,account,previous,fetcher=fetch){
   const {copy_plan:plan,...root}=previous;
   const tasks=[...plan.tasks];
   let failed=plan.failed,active=plan.active;
+  let reuseCreatives=plan.reuseCreatives===true;
   if(active){
     const status=await metaRead(config,id(active.id)+'/requests',{fields:'status,result',limit:'50'},fetcher);
     const data=status.data||[];
@@ -620,7 +654,7 @@ export async function advanceMetaCopy(config,account,previous,fetcher=fetch){
     if(data.some(row=>row.status==='SUCCESS'&&!copyResult(row.result,active.level)))throw new Error('meta_update_unconfirmed');
     active=null;
   }
-  if(tasks.length && tasks[0].level==='ad'){
+  if(tasks.length && tasks[0].level==='ad'&&!reuseCreatives){
     const nextLevel=tasks.findIndex(task=>task.level!=='ad');
     const ads=tasks.splice(0,Math.min(20,nextLevel===-1?tasks.length:nextLevel));
     const adbatch=ads.map(task=>({entity:task.entity,fields:{adset_id:task.parent,status_option:'PAUSED',rename_options:{rename_strategy:'NO_RENAME'}}}));
@@ -628,15 +662,18 @@ export async function advanceMetaCopy(config,account,previous,fetcher=fetch){
   }else if(tasks.length){
     const task=tasks.shift();
     try{
-      const result=await metaCopy(config,account,task,fetcher);
-      if(result.copy_plan)tasks.unshift(...result.copy_plan.tasks);
+      const result=task.level==='ad'?await copyAdWithCreative(config,account,task,fetcher):await metaCopy(config,account,task,fetcher);
+      if(result.copy_plan){
+        tasks.unshift(...result.copy_plan.tasks);
+        if(result.copy_plan.reuseCreatives)reuseCreatives=true;
+      }
       if(result.provider_request)active={id:result.provider_request,count:1,level:'group'};
     }catch(error){
-      if(error instanceof MetaInputError||error?.providerCode===100&&error?.providerStatus<500)failed++;
+      if(error instanceof MetaInputError||copyIdentityRejected(error)||error?.providerCode===100&&error?.providerStatus<500)failed++;
       else throw error;
     }
   }
-  if(tasks.length||active)return {state:'pending',result:{...root,copy_plan:{tasks,active,failed}}};
+  if(tasks.length||active)return {state:'pending',result:{...root,copy_plan:{tasks,active,failed,...(reuseCreatives?{reuseCreatives:true}:{})}}};
   return {state:failed?'failed':'done',result:root,
     message:failed?'A estrutura foi criada pausada. A Meta recusou '+failed+(failed===1?' item vinculado.':' itens vinculados.'):null};
 }

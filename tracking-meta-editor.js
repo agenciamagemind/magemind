@@ -46,7 +46,7 @@
   const parent=scope.nodes.find(row=>row.account_id===account.account_id&&row.entity_id===scope.parentId);
   const campaign=parent?.level==='campaign'?parent.entity_id:parent?.parent_id||'';
   return {scope,account,mode:parent?'existing':'new',campaignId:campaign,groupId:parent?.level==='group'?parent.entity_id:'',
-   objective:'',plan:parent?.level==='group'?'ad':'full',page:'start',assetLists:new Map(),saved:new Map(),requests:new Map(),
+   objective:'',plan:parent?.level==='group'?'ad':parent?.level==='campaign'?'group':'full',page:'start',assetLists:new Map(),saved:new Map(),requests:new Map(),
    campaign:{name:'',budgetLocation:'campaign',budgetType:'daily',budget:'',special:'',specialCountries:'BR',start:'',end:''},
    group:{name:'',destination:'',optimization:'',countries:'BR',budgetType:'daily',budget:'',start:'',end:'',
     event:'PURCHASE',bidding:'LOWEST_COST_WITHOUT_CAP',bid:'',ageMin:18,ageMax:65,gender:'',advantage:true,placementMode:'auto',platforms:[],clickWindow:'',viewWindow:''},
@@ -588,7 +588,14 @@
    const action=button.dataset.wizard;
    alert('');button.disabled=true;
    try{
-    if(action==='start-new'||action==='start-existing'){flow.mode=action==='start-new'?'new':'existing';flow.plan='full';return renderStart();}
+    if(action==='start-new'||action==='start-existing'){
+     const mode=action==='start-new'?'new':'existing';
+     if(flow.mode!==mode){
+      flow.mode=mode;
+      flow.plan=mode==='new'?'full':flow.groupId?'ad':'group';
+     }
+     return renderStart();
+    }
     if(action==='platform'){ctx.showPlatforms(flow.scope);return;}
     if(action==='start-continue'){
      root.inert=true;

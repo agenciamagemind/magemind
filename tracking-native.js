@@ -933,6 +933,12 @@
    if(!canManageAds()||!campaignManager)throw new Error('A operação permite apenas visualização.');
    const view=campaignView('meta'),scope=adManagerScope(view);
    if(name==='ad-create'){
+    const selected=selectedAds(view);
+    if(selected.length===1){
+     const row=selected[0];
+     scope.accountId=row.account_id;
+     scope.parentId=row.level==='ad'?row.parent_id:row.entity_id;
+    }
     const available=campaignConnections.filter(item=>item.provider==='meta'&&item.mode!=='simulated');
     if(!scope.availableAccounts.length){scope.availableAccounts=available;scope.accounts=available.filter(writableMeta);}
     return metaEditor.open(scope,adProviders,campaignConnections);

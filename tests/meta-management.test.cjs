@@ -169,6 +169,41 @@ test('Meta edits only the chosen fields and rejects a replacement creative from 
  ]);
 });
 
+test('a rejected deep copy keeps the destination campaign and reuses the original approved creative', async () => {
+ const {metaCopyInput,metaCopy,advanceMetaCopy}=await management;
+ const posts=[];
+ const denied=()=>Response.json({error:{code:200,error_subcode:1815199}},{status:400});
+ const fetcher=async(url,init)=>{
+  const path=new URL(url).pathname.replace('/v25.0/','');
+  if(init.method==='POST'){
+   const data=Object.fromEntries(init.body);
+   posts.push([path,data]);
+   if(path==='1002/copies')return data.deep_copy==='true'?denied():json({copied_adset_id:'2002'});
+   if(path==='1003/copies')return denied();
+   if(path==='act_200/ads')return json({id:'2003'});
+  }
+  if(path==='1001')return json({id:path,account_id:'200',objective:'OUTCOME_SALES'});
+  if(path==='1002'||path==='2002')return json({id:path,account_id:'200',campaign_id:'1001',name:'Conjunto'});
+  if(path==='1002/ads')return json({data:[{id:'1003',status:'ACTIVE'},{id:'1004',status:'ARCHIVED'}],summary:{total_count:2}});
+  if(path==='1003')return json({id:path,account_id:'200',adset_id:'1002',name:'Anúncio',creative:{id:'3001'},tracking_specs:[{action_type:['offsite_conversion']}],conversion_domain:'example.test'});
+  throw new Error(path);
+ };
+ const group=await metaCopy(config,account,metaCopyInput({level:'group',entity_id:'1002',parent_id:'1001',deep:true}),fetcher);
+ assert.equal(group.parent,'1001');
+ assert.equal(group.copy_plan.tasks.length,1);
+ assert.deepEqual(posts.map(([path,body])=>[path,body.deep_copy,body.campaign_id]),[['1002/copies','true','1001'],['1002/copies','false','1001']]);
+ const completed=await advanceMetaCopy(config,account,group,fetcher);
+ assert.equal(completed.state,'done');
+ assert.deepEqual(posts[2],['act_200/ads',{name:'Anúncio',adset_id:'2002',creative:'{"creative_id":"3001"}',status:'PAUSED',tracking_specs:'[{"action_type":["offsite_conversion"]}]',conversion_domain:'example.test'}]);
+ const single=await metaCopy(config,account,metaCopyInput({level:'ad',entity_id:'1003'}),fetcher);
+ assert.equal(single.parent,'1002');
+ assert.equal(posts.at(-1)[1].name,'Anúncio — Cópia');
+ assert.equal(posts.at(-1)[1].status,'PAUSED');
+ const ambiguous=async(url,init)=>init.method==='POST'?Response.json({error:{code:200,error_subcode:1815199}},{status:503}):fetcher(url,init);
+ await assert.rejects(metaCopy(config,account,metaCopyInput({level:'group',entity_id:'1002',deep:true}),ambiguous),error=>error.providerStatus===503);
+ assert.equal(posts.length,5);
+});
+
 test('a large paused copy plans child sets and keeps asynchronous status scoped to the copy', async () => {
  const {metaCopyInput,metaCopy,advanceMetaCopy}=await management;
  const writes=[];
