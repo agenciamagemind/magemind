@@ -35,6 +35,62 @@ test('Meta creation keeps the campaign, set and ad paused and tags a new creativ
  await assert.rejects(metaCreate(config,'act_300',metaCreateInput({level:'ad',name:'Outro',parent_id:'1002',creative_id:'1003'}),fetcher),/não pertence à conta/);
 });
 
+test('Facebook Page ads are validated and created inline without an Instagram identity', async () => {
+ const {metaCreateInput,metaCreate}=await management;
+ const calls=[];
+ const mock=async(input,init)=>{
+  const path=new URL(input).pathname.replace('/v25.0/','');
+  if(path==='1002')return json({id:'1002',account_id:'200',campaign_id:'1001',status:'PAUSED',destination_type:'WEBSITE'});
+  assert.equal(path,'act_200/ads');
+  const body=Object.fromEntries(init.body);
+  calls.push(body);
+  return json(body.execution_options?{success:true}:{id:'1025'});
+ };
+ const ad=metaCreateInput({level:'ad',name:'Imagem da Página',parent_id:'1002',creative_type:'image',facebook_only:true,
+  page_id:'50',image_hash:'12'.repeat(16),headline:'Oferta',message:'Texto',cta:'LEARN_MORE',destination:'https://example.test/oferta'});
+ assert.deepEqual(await metaCreate(config,account,ad,mock,{validateOnly:true}),{valid:true});
+ const result=await metaCreate(config,account,ad,mock);
+ assert.deepEqual(result,{level:'ad',id:'1025',parent:'1002',name:'Imagem da Página',status:'PAUSED'});
+ assert.deepEqual(JSON.parse(calls[0].execution_options),['validate_only']);
+ const creative=JSON.parse(calls[1].creative);
+ assert.equal(creative.object_story_spec.page_id,'50');
+ assert.equal(Object.hasOwn(creative.object_story_spec,'instagram_user_id'),false);
+ assert.equal(creative.object_story_spec.link_data.image_hash,'12'.repeat(16));
+});
+
+test('placement repair is limited to the selected empty, paused set and preserves its audience', async () => {
+ const {metaCreateInput,metaCreate}=await management;
+ const calls=[];
+ let hasAd=false,status='PAUSED';
+ const targeting={publisher_platforms:['facebook','instagram'],instagram_positions:['stream'],facebook_positions:['feed'],geo_locations:{countries:['BR']},age_min:25};
+ const mock=async(input,init)=>{
+  const path=new URL(input).pathname.replace('/v25.0/','');
+  if(path==='1002'&&init.method!=='POST')return json({id:'1002',account_id:'200',campaign_id:'1001',status,destination_type:'WEBSITE',targeting});
+  if(path==='1002/ads')return json({data:hasAd?[{id:'1050'}]:[]});
+  calls.push([path,Object.fromEntries(init.body)]);
+  return json(path==='1002'?{success:true}:{id:'1025'});
+ };
+ const ad=metaCreateInput({level:'ad',name:'Imagem da Página',parent_id:'1002',creative_type:'image',facebook_only:true,adjust_empty_set:true,
+  page_id:'50',image_hash:'12'.repeat(16),headline:'Oferta',cta:'LEARN_MORE',destination:'https://example.test/oferta'});
+ hasAd=true;
+ await assert.rejects(metaCreate(config,account,ad,mock),/pausado sem anúncios/);
+ hasAd=false;status='ACTIVE';
+ await assert.rejects(metaCreate(config,account,ad,mock),/pausado sem anúncios/);
+ assert.equal(calls.length,0);
+ status='PAUSED';
+ assert.equal((await metaCreate(config,account,ad,mock)).id,'1025');
+ assert.deepEqual(calls.map(([path])=>path),['1002','act_200/ads']);
+ assert.deepEqual(JSON.parse(calls[0][1].targeting),{publisher_platforms:['facebook'],facebook_positions:['feed'],geo_locations:{countries:['BR']},age_min:25});
+});
+
+test('Meta asset errors are recognized even when the provider used a generic permissions code', async () => {
+ const {metaAssetWriteFailure}=await management;
+ assert.equal(metaAssetWriteFailure({providerCode:200,publicDetail:'A conta de anúncios não tem acesso a esta conta do Instagram.'}),'meta_instagram_access');
+ assert.equal(metaAssetWriteFailure({providerCode:10,providerDetail:'The advertiser has no access to the Facebook Page.'}),'meta_page_access');
+ assert.equal(metaAssetWriteFailure({providerCode:200,providerDetail:'Permission denied'}),null);
+ assert.equal(metaAssetWriteFailure({providerCode:190,providerDetail:'Instagram access token is invalid'}),null);
+});
+
 test('a large paused copy plans child sets and keeps asynchronous status scoped to the copy', async () => {
  const {metaCopyInput,metaCopy,advanceMetaCopy}=await management;
  const writes=[];

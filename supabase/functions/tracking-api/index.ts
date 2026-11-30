@@ -4,7 +4,7 @@ import {oauthStart,exchangeOAuth,listAccounts,setMetaStatus,metaFailure,metaProf
 import {connector,validateWebhookSetup,webhookEndpoint} from '../_shared/tracking/connectors.mjs';
 import {metaConfig,sessionId} from '../_shared/tracking-oauth.ts';
 import {metaColumnReport,metaColumnRequest} from '../_shared/tracking/meta-column-report.mjs';
-import {MetaInputError,metaCreateInput,metaCopyInput,metaCreate,metaCopy,metaCreationOptions,metaCreativeDetail} from '../_shared/tracking/meta-management.mjs';
+import {MetaInputError,metaAssetWriteFailure,metaCreateInput,metaCopyInput,metaCreate,metaCopy,metaCreationOptions,metaCreativeDetail} from '../_shared/tracking/meta-management.mjs';
 import {metaAssets,metaParentSettings,metaUpload,mediaMaxBytes} from '../_shared/tracking/meta-assets.mjs';
 const rpc=async(db:any,name:string,args:any={})=>{const r=await db.rpc(name,args);if(r.error)throw r.error;return r.data;};
 const supported=(a:any)=>/^act_\d+$/.test(a.account_id)&&['BRL','USD','EUR','JPY','KWD'].includes(a.currency)&&!!a.timezone_name;
@@ -17,6 +17,9 @@ const metaMessages:Record<string,string>={
  meta_grant_expired:'Esta autorização não está disponível para esta sessão. Inicie a conexão novamente e conclua o acesso na mesma aba do painel.',
  meta_connection_changed:'A conta foi alterada enquanto você autorizava o acesso. Confira o estado atual em Conexões.',
  meta_manage_denied:'A conexão está em modo somente leitura. Peça acesso para gerenciar campanhas na Meta e renove a conexão.',
+ meta_instagram_access:'A Meta recusou a identidade do Instagram deste anúncio. Use um perfil autorizado ou crie em um conjunto com posicionamentos do Facebook.',
+ meta_page_access:'A Meta não autorizou esta Página do Facebook para o anúncio. Confira as permissões da Página ou selecione outra identidade.',
+ meta_item_permission:'A Meta recusou a permissão para este item. Confira o acesso à Página, ao criativo ou ao recurso selecionado.',
  meta_platform_readonly:'O aplicativo da Magemind está habilitado somente para leitura. Fale com o suporte para liberar o gerenciamento.',
  rate_limit:'A Meta limitou as consultas por alguns instantes. Tente novamente em breve.',
  sync_failed:'A Meta está indisponível para esta conexão. Se persistir, fale com o suporte.',
@@ -42,6 +45,32 @@ async function metaCredentials(db:any,integration:any){
 async function operationLimit(db:any,key:string,limit:number){
  const result=await rpc(db,'consume_security_rate_limit',{p_bucket_key:key,p_limit:limit,p_window_seconds:60});
  if(result?.[0]?.allowed!==true)throw new MetaError('rate_limit');
+}
+async function verifyMetaManagement(db:any,integration:any,config:any){
+ const [profile,accounts]=await Promise.all([metaProfile(config),listAccounts('meta',config)]);
+ const account=accounts.find((item:any)=>item.account_id===integration.account_id);
+ if(!account)return null;
+ const allowed=metaAccountManagement(profile,account);
+ const saved=await rpc(db,'tracking_record_meta_check',{i:integration.id,g:integration.connection_generation,
+  profile_id:profile.id,profile_name:profile.name,can_manage:allowed,failure:null});
+ if(!saved)throw new MetaError('meta_connection_changed');
+ return allowed;
+}
+async function managementFailure(db:any,integration:any,config:any,error:any){
+ const code=error instanceof MetaError?error.code:metaFailure(error,'write');
+ if(code==='token_revoked'||code==='meta_confirmation_required'){
+  await rpc(db,'tracking_record_meta_check',{i:integration.id,g:integration.connection_generation,
+   profile_id:null,profile_name:null,can_manage:null,failure:code});
+  return code;
+ }
+ if(error instanceof MetaError||code==='rate_limit')return code;
+ const asset=metaAssetWriteFailure(error);
+ if(asset)return asset;
+ if(code==='meta_manage_denied'){
+  try{return (await verifyMetaManagement(db,integration,config))===false?'meta_manage_denied':'meta_item_permission';}
+  catch{return 'meta_item_permission';}
+ }
+ return code;
 }
 async function uploadRequest(req:Request){
  const max=mediaMaxBytes+128*1024;
@@ -205,15 +234,19 @@ Deno.serve(async(req)=>{
    const id=await rpc(db,'tracking_install_webhook',{w,u:user.id,s:sid,p:input.provider,n:setup.name,c:await encrypt(secrets)});return json(req,{integration:id,webhook:webhookEndpoint(env('TRACKING_CALLBACK_ORIGIN'),input.provider,id,secrets.ingressToken)});
   }
   const {data:integration,error}=await client.from('tracking_integrations').select('*').eq('workspace_id',w).eq('id',input.integration).single();if(error||!integration)throw new Error('Integration inaccessible');
-  if(['meta_create_options','meta_asset_options','meta_parent_options','meta_upload','meta_create','meta_duplicate'].includes(input.action)){
+  if(['meta_create_options','meta_asset_options','meta_parent_options','meta_upload','meta_validate_ad','meta_create','meta_duplicate'].includes(input.action)){
    allowReads();metaAuthorization(integration);
    if(!(await metaConfig(db)).allowManagement)throw new MetaError('meta_platform_readonly');
-   if(integration.management_access===false)throw new MetaError('meta_manage_denied');
    const {data:selected,error:selectedError}=await client.from('tracking_ad_accounts').select('account_id').eq('workspace_id',w)
     .eq('provider','meta').eq('account_id',integration.account_id).eq('selected',true).maybeSingle();
    if(selectedError||!selected)throw new Error('Forbidden');
    const config=await metaCredentials(db,integration);
    if(config.allowManagement===false)throw new MetaError('meta_manage_denied');
+   if(integration.management_access===false){
+    if(!['meta_create','meta_validate_ad'].includes(input.action))throw new MetaError('meta_manage_denied');
+    await operationLimit(db,'tracking-meta-recheck:'+user.id,6);
+    if((await verifyMetaManagement(db,integration,config))!==true)throw new MetaError('meta_manage_denied');
+   }
    if(input.action==='meta_create_options'){
     await operationLimit(db,'tracking-meta-library:'+user.id,25);
     return json(req,await metaCreationOptions(config,integration.account_id,input.level));
@@ -237,10 +270,12 @@ Deno.serve(async(req)=>{
      throw new MetaInputError('A Meta não disponibilizou esta seção da biblioteca. Confira o acesso à Página, ao perfil ou à conta em Conexões.');
     }
    }
-   if(typeof input.request_id!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.request_id)){
+   const validateAd=input.action==='meta_validate_ad';
+   if(!validateAd&&(typeof input.request_id!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.request_id))){
     throw new MetaInputError('Reabra o formulário para solicitar esta alteração.');
    }
-   const create=input.action==='meta_create',request:any=create?metaCreateInput(input):metaCopyInput(input);
+   const create=validateAd||input.action==='meta_create',request:any=create?metaCreateInput(input):metaCopyInput(input);
+   if(validateAd&&request.level!=='ad')throw new MetaInputError('Selecione um anúncio para validar.');
    const parentLevel=request.level==='group'?'campaign':'group';
    const ownedLevel=async(entityId:string,level:string)=>{
     const found=await client.from('tracking_ad_entities').select('entity_id').eq('workspace_id',w).eq('provider','meta')
@@ -249,6 +284,19 @@ Deno.serve(async(req)=>{
    };
    if(request.parent)await ownedLevel(request.parent,parentLevel);
    if(!create)await ownedLevel((request as any).entity,request.level);
+   if(validateAd){
+    await operationLimit(db,'tracking-meta-validate:'+user.id,15);
+    try{return json(req,await metaCreate(config,integration.account_id,request,fetch,{validateOnly:true}));}
+    catch(error:any){
+     if(error instanceof MetaInputError)throw error;
+     const code=await managementFailure(db,integration,config,error);
+     if(error.providerCode)console.warn('Meta validation rejected',error.providerStage,code,error.providerCode,error.providerSubcode);
+     if(code==='meta_update_unconfirmed'&&error.providerCode&&error.providerStatus<500){
+      throw new MetaInputError(error.publicDetail||error.providerDetail||'A Meta recusou a configuração do anúncio.');
+     }
+     throw new MetaError(code);
+    }
+   }
    await operationLimit(db,'tracking-meta-write:'+user.id,24);
    const i=integration.id,g=integration.connection_generation,r=input.request_id;
    const change=await rpc(db,'tracking_begin_meta_change',{i,g,r,u:user.id,a:input.action,h:await sha256(JSON.stringify(request))});
@@ -260,16 +308,15 @@ Deno.serve(async(req)=>{
     const {provider_request,copy_plan,...safe}=result;
     return json(req,{state:status,result:safe});
    }catch(error:any){
-    const code=error instanceof MetaError?error.code:metaFailure(error,'write');
-    const rejected=error instanceof MetaInputError||Number(error.providerCode)>0&&error.providerStatus<500||code==='rate_limit';
+    const code=await managementFailure(db,integration,config,error);
+    const rejected=error instanceof MetaInputError||Number(error.providerCode)>0&&error.providerStatus<500||authorizationCodes.has(code)||code==='rate_limit';
     const message=error instanceof MetaInputError?error.message:rejected?
      error.publicDetail||metaMessages[code]&&code!=='meta_update_unconfirmed'&&metaMessages[code]||'A Meta recusou a configuração. Confira os dados informados.':
      'A Meta ainda não confirmou a operação. Confira a lista de campanhas antes de tentar de novo.';
     const result=error.savedCreativeId?{creative_id:error.savedCreativeId}:null;
     await rpc(db,'tracking_finish_meta_change',{i,g,r,s:rejected?'failed':'uncertain',p:result,m:message});
-    if(authorizationCodes.has(code)||code==='meta_manage_denied')await rpc(db,'tracking_record_meta_check',{i,g,
-     profile_id:null,profile_name:null,can_manage:code==='meta_manage_denied'?false:null,failure:authorizationCodes.has(code)?code:null});
-    return json(req,{state:rejected?'failed':'uncertain',result,message});
+    if(error.providerCode)console.warn('Meta operation rejected',input.action,request.level,error.providerStage,code,error.providerCode,error.providerSubcode);
+    return json(req,{state:rejected?'failed':'uncertain',result,message,code});
    }
   }
   if(['meta_test','meta_profile_add'].includes(input.action)){
@@ -308,8 +355,8 @@ Deno.serve(async(req)=>{
    allowReads();
    if(integration.provider!=='meta'||integration.mode==='simulated'||!integration.connected)throw new Error('Conta Meta real necessária');
    if(!['ACTIVE','PAUSED'].includes(input.status)||!/^\d{1,40}$/.test(input.entity_id)||!Number.isInteger(input.revision))throw new Error('Informe um estado de anúncio válido.');
-   const config=await metaConfig(db);
-   if(!config.allowManagement)throw new MetaError('meta_platform_readonly');
+   const platform=await metaConfig(db);
+   if(!platform.allowManagement)throw new MetaError('meta_platform_readonly');
    if(authorizationCodes.has(integration.error_code))throw new MetaError(/^provider_http/.test(integration.error_code)?'meta_read_denied':integration.error_code);
    if(isRateLimited(integration))throw new MetaError('rate_limit');
    if(integration.management_access===false)throw new MetaError('meta_manage_denied');
@@ -317,11 +364,12 @@ Deno.serve(async(req)=>{
    const claim=await rpc(db,'tracking_claim_ad_status',{i,g,e,v:input.revision});
    if(!claim)throw new MetaError('ad_status_conflict');
    const finish=(target:string|null,resync:boolean)=>rpc(db,'tracking_finish_ad_status',{i,g,e,claim,target,actor:user.id,resync});
+   let config;
    try{
     const {row,secrets}=await credential(db,i);
     if(row.integration.connection_generation!==g)throw new MetaError('ad_status_conflict');
     if(secrets.allowManagement===false)throw new MetaError('meta_manage_denied');
-    const config=metaSecrets(secrets);
+    config=metaSecrets(secrets);
     try{await setMetaStatus(config,e,input.status);}
     catch(error){
      if(metaFailure(error,'write')!=='meta_update_unconfirmed')throw error;
@@ -329,12 +377,8 @@ Deno.serve(async(req)=>{
      if((current?.configured_status||current?.status)!==input.status)throw error;
     }
    }catch(error){
-    const code=error instanceof MetaError?error.code:metaFailure(error,'write');
+    const code=config?await managementFailure(db,integration,config,error):error instanceof MetaError?error.code:metaFailure(error,'write');
     await finish(null,code==='meta_update_unconfirmed');
-    if(authorizationCodes.has(code)||code==='meta_manage_denied'){
-     await rpc(db,'tracking_record_meta_check',{i,g,profile_id:null,profile_name:null,
-      can_manage:code==='meta_manage_denied'?false:null,failure:authorizationCodes.has(code)?code:null});
-    }
     throw new MetaError(code);
    }
    if(!await finish(input.status,true))throw new MetaError('meta_update_unconfirmed');

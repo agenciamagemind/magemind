@@ -70,7 +70,7 @@ test('the fallback can reuse page identities and posts exposed by creatives of t
 test('existing set settings expose the conversion and reject items from other ad accounts', async () => {
  const {metaParentSettings}=await assets;
  const mock=async()=>Response.json({id:'301',account_id:'200',campaign_id:'300',promotion:'private',destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',promoted_object:{page_id:'101'}});
- assert.deepEqual(await metaParentSettings(config,'act_200','301','group',mock),{destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',page_id:'101'});
+ assert.deepEqual(await metaParentSettings(config,'act_200','301','group',mock),{destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',page_id:'101',publisher_platforms:[],can_restrict_to_facebook:false});
  await assert.rejects(metaParentSettings(config,'act_201','301','group',mock),/conta selecionada/);
 });
 

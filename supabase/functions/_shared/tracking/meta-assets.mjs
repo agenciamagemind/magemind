@@ -1,5 +1,5 @@
 import {metaRead} from './adapters.mjs';
-import {MetaInputError} from './meta-management.mjs';
+import {MetaInputError,canAdjustMetaAdSet,metaPublisherPlatforms} from './meta-management.mjs';
 
 const graphId=/^\d{1,40}$/;
 const accountId=/^act_\d{1,24}$/;
@@ -237,7 +237,7 @@ export async function metaAssets(config,account,input,fetcher=fetch){
 export async function metaParentSettings(config,account,entity,level='campaign',fetcher=fetch){
   if(!accountId.test(account)||!graphId.test(entity))throw new MetaInputError('Selecione um item existente na conta.');
   const group=level==='group';
-  const fields=group?'id,account_id,campaign_id,destination_type,optimization_goal,promoted_object':
+  const fields=group?'id,account_id,campaign_id,destination_type,optimization_goal,promoted_object,status,configured_status,targeting':
     'id,account_id,objective,buying_type,daily_budget,lifetime_budget,special_ad_categories';
   const parent=await metaRead(config,entity,{fields},fetcher);
   if(String(parent.account_id)!==account.slice(4)||group&&!parent.campaign_id||!group&&!parent.objective){
@@ -245,7 +245,11 @@ export async function metaParentSettings(config,account,entity,level='campaign',
   }
   if(group){
     const page=String(parent.promoted_object?.page_id||'');
-    return {destination_type:parent.destination_type,optimization_goal:parent.optimization_goal,page_id:graphId.test(page)?page:null};
+    const publisherPlatforms=metaPublisherPlatforms(parent);
+    const includesInstagram=!publisherPlatforms.length||publisherPlatforms.includes('instagram');
+    const canRestrict=includesInstagram&&await canAdjustMetaAdSet(config,parent,fetcher).catch(()=>false);
+    return {destination_type:parent.destination_type,optimization_goal:parent.optimization_goal,page_id:graphId.test(page)?page:null,
+      publisher_platforms:publisherPlatforms,can_restrict_to_facebook:canRestrict};
   }
   return {objective:parent.objective,buying_type:parent.buying_type,has_budget:Number(parent.daily_budget||parent.lifetime_budget)>0,
     special_categories:Array.isArray(parent.special_ad_categories)?parent.special_ad_categories:[]};
