@@ -26,6 +26,7 @@ const groupFind = 'id,account_id,name,campaign_id,status,configured_status,daily
 export class MetaInputError extends Error {}
 
 export function metaAssetWriteFailure(error) {
+  if(Number(error?.providerSubcode)===1815199)return 'meta_instagram_access';
   if(![10,100,200,283,294].includes(Number(error?.providerCode)))return null;
   const detail=[error.providerDetail,error.publicDetail].filter(Boolean).join(' ');
   if(/instagram/i.test(detail))return 'meta_instagram_access';
@@ -230,7 +231,7 @@ export async function canAdjustMetaAdSet(config,adSet,fetcher=fetch){
   return Array.isArray(ads.data)&&ads.data.length===0;
 }
 
-async function useFacebookPlacements(config,adSet,fetcher){
+async function useFacebookPlacements(config,account,adSet,fetcher){
   const current=metaPublisherPlatforms(adSet);
   if(current.length===1&&current[0]==='facebook')return;
   if(!await canAdjustMetaAdSet(config,adSet,fetcher))throw new MetaInputError('Use um conjunto pausado sem anúncios para ajustar os posicionamentos para Facebook.');
@@ -240,6 +241,9 @@ async function useFacebookPlacements(config,adSet,fetcher){
   }
   const result=await metaManagementPost(config,adSet.id,{targeting},fetcher);
   if(result.success!==true)throw new Error('meta_update_unconfirmed');
+  const observed=await ownedObject(config,account,adSet.id,'id,account_id,status,targeting',fetcher);
+  const selected=metaPublisherPlatforms(observed);
+  if(selected.length!==1||selected[0]!=='facebook')throw new MetaInputError('A Meta ainda está aplicando os posicionamentos. Valide novamente em instantes.');
 }
 
 async function ownedObject(config, account, entity, fields, fetcher) {
@@ -268,7 +272,7 @@ export async function metaCreationOptions(config,account,level,fetcher=fetch){
   return {};
 }
 
-export async function metaCreate(config,account,request,fetcher=fetch,{validateOnly=false}={}) {
+export async function metaCreate(config,account,request,fetcher=fetch,{validateOnly=false,applyPlacements=false}={}) {
   const {level,name}=request;
   const fields={name,status:'PAUSED'};
   let creativeId=null;
@@ -326,7 +330,7 @@ export async function metaCreate(config,account,request,fetcher=fetch,{validateO
   } else {
     const adSet=await ownedObject(config,account,request.parent,groupFind,fetcher);
     if(request.facebookOnly&&adSet.destination_type==='INSTAGRAM_DIRECT')throw new MetaInputError('O destino Instagram Direct exige um perfil autorizado do Instagram.');
-    if(!validateOnly&&request.adjustPlacements)await useFacebookPlacements(config,adSet,fetcher);
+    const restrict=request.adjustPlacements&&(!validateOnly||applyPlacements);
     creativeId=request.creative_id;
     let inlineCreative;
     if(!creativeId){
@@ -363,10 +367,11 @@ export async function metaCreate(config,account,request,fetcher=fetch,{validateO
       }
     }
     Object.assign(fields,{adset_id:request.parent,creative:inlineCreative||{creative_id:creativeId}});
+    if(restrict)await useFacebookPlacements(config,account,adSet,fetcher);
     if(validateOnly){
       const validation=await metaManagementPost(config,account+'/ads',{...fields,execution_options:['validate_only']},fetcher);
       if(validation.success!==true)throw new Error('meta_update_unconfirmed');
-      return {valid:true};
+      return {valid:true,...(restrict?{facebook_placements:true}:{})};
     }
   }
   try {

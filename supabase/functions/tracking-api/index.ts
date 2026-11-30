@@ -286,7 +286,7 @@ Deno.serve(async(req)=>{
    if(!create)await ownedLevel((request as any).entity,request.level);
    if(validateAd){
     await operationLimit(db,'tracking-meta-validate:'+user.id,15);
-    try{return json(req,await metaCreate(config,integration.account_id,request,fetch,{validateOnly:true}));}
+    try{return json(req,await metaCreate(config,integration.account_id,request,fetch,{validateOnly:true,applyPlacements:input.adjust_empty_set===true}));}
     catch(error:any){
      if(error instanceof MetaInputError)throw error;
      const code=await managementFailure(db,integration,config,error);

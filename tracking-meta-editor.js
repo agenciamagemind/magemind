@@ -84,8 +84,9 @@
  const adDestination=()=>nextSteps().includes('group')?flow.group.destination:flow.groupInfo?.destination_type;
  const formLead=()=>nextSteps().includes('group')?flow.group.optimization==='LEAD_GENERATION':flow.groupInfo?.optimization_goal==='LEAD_GENERATION';
  const pageIdentityOnly=()=>!flow.ad.instagram&&['image','video','carousel','post'].includes(flow.ad.creativeMode)&&adDestination()!=='INSTAGRAM_DIRECT';
- const newGroupFacebook=()=>nextSteps().includes('ad')&&pageIdentityOnly()&&flow.group.placementMode==='auto';
+ const newGroupFacebook=()=>nextSteps().includes('group')&&nextSteps().includes('ad')&&pageIdentityOnly()&&flow.group.placementMode==='auto';
  const restrictExistingSet=()=>nextSteps().length===1&&flow.plan==='ad'&&pageIdentityOnly()&&flow.groupInfo?.can_restrict_to_facebook;
+ const existingSetFacebook=()=>flow.groupInfo?.publisher_platforms?.length===1&&flow.groupInfo.publisher_platforms[0]==='facebook';
  const pixelNeeded=()=>['OFFSITE_CONVERSIONS','VALUE'].includes(flow.group.optimization);
  const groupPageNeeded=()=>messaging.includes(flow.group.destination)||['LEAD_GENERATION','PAGE_LIKES'].includes(flow.group.optimization);
  const labelAsset=asset=>asset?.label||'';
@@ -249,7 +250,7 @@
   const identity=grid(picker('ad.page','Página do Facebook','pages')+picker('ad.instagram','Perfil do Instagram','instagram','Sem perfil do Instagram'))+
    (a.instagram?'<div class="mm-meta-identity-actions">'+control('Remover perfil do Instagram','clear-instagram')+'</div>':'')+
    (restrictExistingSet()?'<div class="mm-meta-checks mm-meta-placement-option"><label><input type="checkbox" data-facebook-placements '+(a.adjustPlacements?'checked':'')+'><span>Limitar este conjunto pausado ao Facebook</span></label>'+
-    '<p class="mm-meta-help">O ajuste será aplicado quando você criar o anúncio. O conjunto está sem anúncios.</p></div>':'');
+    '<p class="mm-meta-help">O conjunto está sem anúncios. Você pode ajustar e validar antes de criar.</p></div>':'');
   const optionsByMode={existing:['ad.creative','Criativo da conta','creatives'],image:['ad.image','Imagens da conta','images'],
    video:['ad.video','Vídeos da conta','videos'],carousel:['ad.carousel','Imagens do carrossel','images'],post:['ad.post','Publicações do Facebook','facebook_posts'],
    instagram_post:['ad.igPost','Publicações do Instagram','instagram_posts']};
@@ -275,7 +276,7 @@
    levels.filter(level=>nextSteps().includes(level)||level==='campaign'&&flow.campaignId||level==='group'&&flow.groupId).map(level=>
     '<div><dt>'+title[level]+'</dt><dd>'+esc(nodeName(level))+'</dd></div>').join('')+
    '<div><dt>Orçamento</dt><dd>'+esc((campaignBudget()?flow.campaign.budget:flow.group.budget)||'Conforme configuração existente')+'</dd></div>'+
-   (newGroupFacebook()||restrictExistingSet()&&flow.ad.adjustPlacements?'<div><dt>Posicionamentos</dt><dd>Somente Facebook</dd></div>':'')+'</dl>'+
+   (newGroupFacebook()||existingSetFacebook()||restrictExistingSet()&&flow.ad.adjustPlacements?'<div><dt>Posicionamentos</dt><dd>Somente Facebook</dd></div>':'')+'</dl>'+
    '<p class="mm-meta-validation" data-meta-validation role="status" hidden></p>');
  }
  function sidebar(){
@@ -291,8 +292,8 @@
   const inner=({campaign:campaignFields,group:groupFields,ad:adFields,review})[level]();
   const action=level==='review'?control('Criar pausado na Meta','publish',true):
    control(level===last?'Revisar':'Continuar','next',true);
-  const validateAd=level==='review'&&(flow.groupId||flow.saved.get('group')?.id)&&last==='ad'&&!(restrictExistingSet()&&flow.ad.adjustPlacements)?
-   control('Validar na Meta','validate-ad'):'';
+  const validateAd=level==='review'&&(flow.groupId||flow.saved.get('group')?.id)&&last==='ad'?
+   control(restrictExistingSet()&&flow.ad.adjustPlacements?'Ajustar conjunto e validar':'Validar na Meta','validate-ad'):'';
   const prior=steps.slice(0,level==='review'?steps.length:steps.indexOf(level));
   const canGoBack=prior.some(canEdit)||!flow.saved.size&&!flow.unconfirmed;
   ctx.modal('Criação no Meta Ads','<section class="mm-meta-editor" data-wizard-root>'+tree()+
@@ -385,7 +386,15 @@
   try{
    const result=await edge('meta_validate_ad',requestFor('ad'));
    if(result?.valid!==true)throw new Error('A Meta ainda não confirmou a validação do anúncio.');
-   if(status.isConnected)status.textContent='Configuração validada pela Meta. Você pode criar o anúncio pausado.';
+   if(status.isConnected){
+    if(result.facebook_placements){
+     flow.ad.adjustPlacements=false;
+     flow.groupInfo.publisher_platforms=['facebook'];
+     flow.groupInfo.can_restrict_to_facebook=false;
+     root.querySelector('[data-wizard="validate-ad"]').textContent='Validar na Meta';
+    }
+    status.textContent='Configuração validada pela Meta. Você pode criar o anúncio pausado.';
+   }
   }catch(error){status.hidden=true;throw error;}
   finally{root.inert=false;root.removeAttribute('aria-busy');}
  }
