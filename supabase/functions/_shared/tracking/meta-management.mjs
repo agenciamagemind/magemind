@@ -274,8 +274,15 @@ async function postFacebookPageAd(config,account,fields,fetcher){
 async function ownedObject(config, account, entity, fields, fetcher) {
   const node=await metaRead(config,id(entity),{fields},fetcher);
   if (String(node.account_id)!==account.slice(4)) throw new MetaInputError('O item não pertence à conta selecionada.');
-  if (['DELETED','ARCHIVED'].includes(node.status)) throw new MetaInputError('Selecione um item que esteja ativo ou pausado.');
+  assertMetaItemAvailable(node);
   return node;
+}
+
+export function assertMetaItemAvailable(node){
+  const subject=node.campaign_id?'O conjunto de anúncios':node.adset_id?'O anúncio':'O item';
+  const status=node.configured_status||node.status;
+  if(status==='DELETED')throw new MetaInputError(subject+' foi excluído na Meta. Selecione outro item para continuar.');
+  if(status==='ARCHIVED')throw new MetaInputError(subject+' foi arquivado na Meta. Selecione outro item para continuar.');
 }
 
 export async function metaCreationOptions(config,account,level,fetcher=fetch){

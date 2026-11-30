@@ -72,6 +72,8 @@ test('existing set settings expose the conversion and reject items from other ad
  const mock=async()=>Response.json({id:'301',account_id:'200',campaign_id:'300',promotion:'private',destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',promoted_object:{page_id:'101'}});
  assert.deepEqual(await metaParentSettings(config,'act_200','301','group',mock),{destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',page_id:'101',publisher_platforms:[],can_restrict_to_facebook:false});
  await assert.rejects(metaParentSettings(config,'act_201','301','group',mock),/conta selecionada/);
+ const deleted=async()=>Response.json({id:'301',account_id:'200',campaign_id:'300',configured_status:'DELETED',status:'PAUSED'});
+ await assert.rejects(metaParentSettings(config,'act_200','301','group',deleted),/conjunto de anúncios foi excluído na Meta/);
 });
 
 test('upload rejects mismatched data and sends image and video to the documented account edges', async () => {

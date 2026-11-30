@@ -1,5 +1,5 @@
 import {metaRead} from './adapters.mjs';
-import {MetaInputError,canAdjustMetaAdSet,metaPublisherPlatforms} from './meta-management.mjs';
+import {MetaInputError,assertMetaItemAvailable,canAdjustMetaAdSet,metaPublisherPlatforms} from './meta-management.mjs';
 
 const graphId=/^\d{1,40}$/;
 const accountId=/^act_\d{1,24}$/;
@@ -238,11 +238,12 @@ export async function metaParentSettings(config,account,entity,level='campaign',
   if(!accountId.test(account)||!graphId.test(entity))throw new MetaInputError('Selecione um item existente na conta.');
   const group=level==='group';
   const fields=group?'id,account_id,campaign_id,destination_type,optimization_goal,promoted_object,status,configured_status,targeting':
-    'id,account_id,objective,buying_type,daily_budget,lifetime_budget,special_ad_categories';
+    'id,account_id,objective,buying_type,daily_budget,lifetime_budget,special_ad_categories,status';
   const parent=await metaRead(config,entity,{fields},fetcher);
   if(String(parent.account_id)!==account.slice(4)||group&&!parent.campaign_id||!group&&!parent.objective){
     throw new MetaInputError('O item não pertence a este nível na conta selecionada.');
   }
+  assertMetaItemAvailable(parent);
   if(group){
     const page=String(parent.promoted_object?.page_id||'');
     const publisherPlatforms=metaPublisherPlatforms(parent);
