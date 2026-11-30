@@ -366,7 +366,8 @@
  }
  function adManagerScope(view){
   return {workspace:state.workspace,level:view.level,parentId:view.parent||null,
-   accountId:view.account||view.accountIds[0]||null,accounts:view.accounts.filter(writableMeta),nodes:view.nodes,view};
+   accountId:view.account||view.accountIds[0]||null,availableAccounts:view.accounts.filter(row=>row.mode!=='simulated'),
+   accounts:view.accounts.filter(writableMeta),nodes:view.nodes,view};
  }
  function setAdRowStatus(row,status){
   return api('/ad-status',{provider:row.provider,account_id:row.account_id,entity_id:row.entity_id,status,revision:Number(row.revision)});
@@ -925,7 +926,11 @@
   if(['ad-create','ad-duplicate','ad-changes','ad-bulk-active','ad-bulk-pause'].includes(name)){
    if(!canManageAds()||!campaignManager)throw new Error('A operação permite apenas visualização.');
    const view=campaignView('meta'),scope=adManagerScope(view);
-   if(name==='ad-create')return metaEditor.open(scope,adProviders,campaignConnections);
+   if(name==='ad-create'){
+    const available=campaignConnections.filter(item=>item.provider==='meta'&&item.mode!=='simulated');
+    if(!scope.availableAccounts.length){scope.availableAccounts=available;scope.accounts=available.filter(writableMeta);}
+    return metaEditor.open(scope,adProviders,campaignConnections);
+   }
    if(name==='ad-changes')return campaignManager.changes(scope);
    const rows=selectedAds(view).filter(row=>writableAdRow(row,view));
    if(!rows.length)return;

@@ -42,7 +42,7 @@
  let ctx,flow;
 
  function newDraft(scope){
-  const account=scope.accounts.find(row=>row.account_id===scope.accountId)||scope.accounts[0];
+  const account=scope.availableAccounts.find(row=>row.account_id===scope.accountId)||scope.accounts[0]||scope.availableAccounts[0];
   const parent=scope.nodes.find(row=>row.account_id===account.account_id&&row.entity_id===scope.parentId);
   const campaign=parent?.level==='campaign'?parent.entity_id:parent?.parent_id||'';
   return {scope,account,mode:parent?'existing':'new',campaignId:campaign,groupId:parent?.level==='group'?parent.entity_id:'',
@@ -53,6 +53,7 @@
    ad:{name:'',creativeMode:'image',headline:'',message:'',destination:'',cta:'LEARN_MORE',tags:defaultTags,carousel:[]}};
  }
  const rows=level=>flow.scope.nodes.filter(r=>r.account_id===flow.account.account_id&&r.level===level&&!['ARCHIVED','DELETED'].includes(r.provider_status));
+ const canCreateIn=account=>flow.scope.accounts.some(row=>row.id===account.id);
  const active=()=>Boolean(flow&&ctx.isCurrent(flow.scope)&&dlg().open);
  const assetScope=()=>({integration:flow.account.id,workspace:flow.scope.workspace});
  const edge=(action,input={})=>ctx.edge({action,...assetScope(),...input});
@@ -97,7 +98,7 @@
   const brand=window.MagemindTrackingBrands;
   const cards=providers.map(provider=>{
    const connected=connections.some(account=>account.provider===provider);
-   const enabled=connected&&provider==='meta';
+   const enabled=connected&&provider==='meta'&&scope.availableAccounts.length>0;
    const status=enabled?'Conectada':connected?'Criação em breve':'Sem conexão';
    return '<button type="button" class="mm-meta-network" data-network="'+provider+'" '+(enabled?'':'disabled')+'>'+
     '<span class="mm-meta-network-logo" aria-hidden="true">'+brand.logo(provider)+'</span><strong>'+esc(brand.name(provider))+'</strong><small>'+status+'</small></button>';
@@ -108,24 +109,27 @@
    const control=event.target.closest('[data-network]');
    if(!control||control.disabled)return;
    if(control.dataset.network!=='meta')return;
-   if(!scope.accounts.length){
-    ctx.modal('Meta Ads','<section class="mm-meta-platform"><p>A conta está conectada. Para criar, autorize o gerenciamento de anúncios em Conexões.</p><div class="mm-meta-footer">'+
-     '<button type="button" class="primary" data-action="campaign-connections">Ver conexões</button></div></section>');
-    return;
-   }
+   if(!scope.availableAccounts.length)return;
    flow=newDraft(scope);renderStart();
   });
  }
 
  function renderStart(focus=''){
   flow.page='start';
-  const accountItems=flow.scope.accounts.map(row=>[row.account_id,row.name]);
+  const accountName=row=>row.name?.trim()||'Conta Meta';
+  const repeatedName=row=>flow.scope.availableAccounts.filter(account=>normalized(accountName(account))===normalized(accountName(row))).length>1;
+  const accountItems=flow.scope.availableAccounts.map(row=>[row.account_id,accountName(row)+
+   (repeatedName(row)?' · final '+row.account_id.replace(/^act_/,'').slice(-4):'')+(canCreateIn(row)?'':' · Somente leitura')]);
+  const writable=canCreateIn(flow.account);
   const modes='<div class="mm-meta-start-modes" role="group" aria-label="Tipo de criação">'+
    control('Nova campanha','start-new',false,'aria-pressed="'+(flow.mode==='new')+'"')+
    control('Novo conjunto ou anúncio','start-existing',false,'aria-pressed="'+(flow.mode==='existing')+'"')+'</div>';
   const account=select('start-account','Conta de anúncios',accountItems,flow.account.account_id);
   let content;
-  if(flow.mode==='new'){
+  if(!writable){
+   content=account+'<div class="mm-meta-access" role="status"><strong>Esta conta está em somente leitura.</strong><p>Para criar, autorize o gerenciamento de anúncios em Conexões ou selecione outra conta.</p>'+
+    '<button type="button" class="quiet" data-action="campaign-connections">Ver conexões</button></div>';
+  }else if(flow.mode==='new'){
    const objectiveCards=objectiveList.map(([id,name,desc,path])=>'<label class="mm-meta-objective"><input type="radio" name="meta-objective" data-edit="start-objective" value="'+id+'" '+(id===flow.objective?'checked':'')+'>'+
     '<span class="mm-meta-objective-icon">'+icon(path)+'</span><span><strong>'+esc(name)+'</strong><small>'+esc(desc)+'</small></span></label>').join('');
    content=grid(account+select('start-buy','Tipo de compra',[['AUCTION','Leilão']],'AUCTION'))+
@@ -139,7 +143,7 @@
    content=grid(account+campaign+inside+group);
   }
   ctx.modal('Criar no Meta Ads','<section class="mm-meta-start" data-wizard-root><div class="mm-meta-start-scroll">'+modes+content+'</div>'+
-   '<div class="mm-meta-start-footer">'+formError+'<div class="mm-meta-footer">'+control('Voltar','platform')+control('Continuar','start-continue',true)+'</div></div></section>');
+   '<div class="mm-meta-start-footer">'+formError+'<div class="mm-meta-footer">'+control('Voltar','platform')+control('Continuar','start-continue',true,writable?'':'disabled')+'</div></div></section>');
   wire();
   if(focus)dlg().querySelector('[data-edit="'+focus+'"]')?.focus({preventScroll:true});
  }
@@ -516,7 +520,7 @@
    if(!key)return;
    if(key.startsWith('start-')){
     if(key==='start-account'){
-     flow.account=flow.scope.accounts.find(a=>a.account_id===value);flow.campaignId='';flow.groupId='';
+     flow.account=flow.scope.availableAccounts.find(a=>a.account_id===value);flow.campaignId='';flow.groupId='';
     }else if(key==='start-objective'){flow.objective=value;return;}
     else if(key==='start-plan')flow.plan=value;
     else if(key==='start-campaign'){flow.campaignId=value;flow.groupId='';}

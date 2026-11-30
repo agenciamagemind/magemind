@@ -44,6 +44,8 @@
 .mm-meta-start-scroll { display: grid; gap: 18px; max-height: calc(88dvh - 145px); overflow: auto; padding: 16px 22px; overscroll-behavior: contain; }
 .mm-meta-start-footer { padding: 10px 22px; background: var(--bg2); border-top: 1px solid var(--border2); }
 .mm-meta-start-footer .mm-meta-error { max-height: 34px; }
+.mm-meta-access { padding: 12px; border: 1px solid var(--border2); border-radius: 11px; background: var(--bg3); }
+.mm-meta-access p { margin: 4px 0 10px; color: var(--text2); }
 .mm-meta-start-modes { display: flex; flex-wrap: wrap; gap: 5px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
 #tracking-dialog :is(.mm-meta-start, .mm-meta-editor, .mm-meta-platform) button.quiet { min-height: 36px; }
 #tracking-dialog .mm-meta-start-modes button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-text); }
