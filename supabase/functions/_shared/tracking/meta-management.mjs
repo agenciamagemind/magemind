@@ -246,6 +246,31 @@ async function useFacebookPlacements(config,account,adSet,fetcher){
   if(selected.length!==1||selected[0]!=='facebook')throw new MetaInputError('A Meta ainda está aplicando os posicionamentos. Valide novamente em instantes.');
 }
 
+function facebookPlacementsOnly(adSet){
+  const platforms=metaPublisherPlatforms(adSet);
+  return platforms.length===1&&platforms[0]==='facebook';
+}
+
+async function postFacebookPageAd(config,account,fields,fetcher){
+  const path=account+'/ads';
+  try{return await metaManagementPost(config,path,fields,fetcher);}
+  catch(error){
+    if(Number(error?.providerSubcode)!==1815199||error.providerStatus>=500)throw error;
+    const story=fields.creative.object_story_spec,page=story.page_id;
+    const identity=await metaRead(config,page,{fields:'id,connected_page_backed_instagram_account{id}'},fetcher).catch(failure=>{
+      console.info('Meta Page-backed identity lookup',Number(failure?.providerCode||0),Number(failure?.providerSubcode||0));
+      return null;
+    });
+    const pageBacked=String(identity?.connected_page_backed_instagram_account?.id||'');
+    if(String(identity?.id)!==page||!ids.test(pageBacked)){
+      if(identity)console.info('Meta Page-backed identity unavailable');
+      throw error;
+    }
+    const creative={...fields.creative,object_story_spec:{...story,instagram_user_id:pageBacked}};
+    return metaManagementPost(config,path,{...fields,creative},fetcher);
+  }
+}
+
 async function ownedObject(config, account, entity, fields, fetcher) {
   const node=await metaRead(config,id(entity),{fields},fetcher);
   if (String(node.account_id)!==account.slice(4)) throw new MetaInputError('O item não pertence à conta selecionada.');
@@ -276,6 +301,7 @@ export async function metaCreate(config,account,request,fetcher=fetch,{validateO
   const {level,name}=request;
   const fields={name,status:'PAUSED'};
   let creativeId=null;
+  let pageAdOnly=false;
   if (!accountIds.test(account)) throw new MetaInputError('Selecione uma conta de anúncios válida.');
   if (level==='campaign') {
     Object.assign(fields,{objective:request.objective,buying_type:'AUCTION',special_ad_categories:request.special_categories});
@@ -368,14 +394,16 @@ export async function metaCreate(config,account,request,fetcher=fetch,{validateO
     }
     Object.assign(fields,{adset_id:request.parent,creative:inlineCreative||{creative_id:creativeId}});
     if(restrict)await useFacebookPlacements(config,account,adSet,fetcher);
+    pageAdOnly=Boolean(inlineCreative?.object_story_spec?.page_id&&!request.instagram_user_id&&(restrict||facebookPlacementsOnly(adSet)));
     if(validateOnly){
-      const validation=await metaManagementPost(config,account+'/ads',{...fields,execution_options:['validate_only']},fetcher);
+      const validationFields={...fields,execution_options:['validate_only']};
+      const validation=await (pageAdOnly?postFacebookPageAd(config,account,validationFields,fetcher):metaManagementPost(config,account+'/ads',validationFields,fetcher));
       if(validation.success!==true)throw new Error('meta_update_unconfirmed');
       return {valid:true,...(restrict?{facebook_placements:true}:{})};
     }
   }
   try {
-    const result=await metaManagementPost(config,account+'/'+levels[level],fields,fetcher);
+    const result=await (pageAdOnly?postFacebookPageAd(config,account,fields,fetcher):metaManagementPost(config,account+'/'+levels[level],fields,fetcher));
     if(!ids.test(result.id))throw new Error('meta_update_unconfirmed');
     return {id:String(result.id),level,parent:request.parent||null,name,status:'PAUSED'};
   } catch(error) {

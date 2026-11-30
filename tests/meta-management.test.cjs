@@ -99,6 +99,34 @@ test('Meta asset errors are recognized even when the provider used a generic per
  assert.equal(metaAssetWriteFailure({providerCode:190,providerDetail:'Instagram access token is invalid'}),null);
 });
 
+test('when Meta requires an actor for a Facebook-only ad, retry only with the identity of its own Page', async () => {
+ const {metaCreateInput,metaCreate,metaAssetWriteFailure}=await management;
+ const posts=[];
+ let matchingPage=true;
+ const mock=async(input,init)=>{
+  const url=new URL(input),path=url.pathname.replace('/v25.0/','');
+  if(path==='1002')return json({id:'1002',account_id:'200',campaign_id:'1001',destination_type:'WEBSITE',targeting:{publisher_platforms:['facebook']}});
+  if(path==='50')return json({id:matchingPage?'50':'51',connected_page_backed_instagram_account:{id:'440'}});
+  assert.equal(path,'act_200/ads');
+  const post=Object.fromEntries(init.body);
+  const spec=JSON.parse(post.creative).object_story_spec;
+  posts.push(spec);
+  assert.deepEqual(JSON.parse(post.execution_options),['validate_only']);
+  if(spec.instagram_user_id==='440')return json({success:true});
+  return Response.json({error:{code:200,error_subcode:1815199,message:'Instagram access denied'}},{status:400});
+ };
+ const ad=metaCreateInput({level:'ad',name:'Anúncio',parent_id:'1002',page_id:'50',facebook_only:true,creative_type:'image',
+  image_hash:'12'.repeat(16),headline:'Oferta',cta:'LEARN_MORE',destination:'https://example.test'});
+ assert.deepEqual(await metaCreate(config,account,ad,mock,{validateOnly:true}),{valid:true});
+ assert.equal(posts.length,2);
+ assert.equal(posts[0].instagram_user_id,undefined);
+ assert.equal(posts[1].page_id,'50');
+ assert.equal(posts[1].instagram_user_id,'440');
+ matchingPage=false;
+ await assert.rejects(metaCreate(config,account,ad,mock,{validateOnly:true}),error=>metaAssetWriteFailure(error)==='meta_instagram_access');
+ assert.equal(posts.length,3);
+});
+
 test('a large paused copy plans child sets and keeps asynchronous status scoped to the copy', async () => {
  const {metaCopyInput,metaCopy,advanceMetaCopy}=await management;
  const writes=[];
