@@ -5,7 +5,7 @@ const graphId=/^\d{1,40}$/;
 const accountId=/^act_\d{1,24}$/;
 const hashId=/^[a-f0-9]{32}$/i;
 const text=(value,limit=180)=>typeof value==='string'?value.trim().slice(0,limit):'';
-const permissionError=error=>[10,200,294,100].includes(Number(error?.providerCode));
+const permissionError=error=>[10,100,200,283,294].includes(Number(error?.providerCode));
 const sameAccountFields={
   creatives:['adcreatives','id,name,title,body,thumbnail_url,object_type,status','Criativo'],
   images:['adimages','hash,name,url,url_128,width,height,status','Imagem'],
@@ -54,12 +54,43 @@ async function variants(config,path,fields,after,fetcher){
   return {data:[]};
 }
 
+async function creativeSources(config,account,after,fetcher){
+  const base='id,name,title,body,thumbnail_url,status,object_story_id,effective_object_story_id,actor_id,object_story_spec{page_id,instagram_user_id}';
+  return variants(config,account+'/adcreatives',[
+    base+',source_instagram_media_id,instagram_user_id',base,'id,name,object_story_id,effective_object_story_id,actor_id'
+  ],after,fetcher);
+}
+
+const storyId=creative=>String(creative.object_story_id||creative.effective_object_story_id||'');
+const pageFrom=creative=>String(creative.object_story_spec?.page_id||creative.actor_id||storyId(creative).split('_')[0]||'');
+
+async function pagesFromCreatives(config,account,after,fetcher){
+  const sources=await creativeSources(config,account,after,fetcher);
+  const pages=new Map();
+  for(const creative of sources.data||[]){
+    const id=pageFrom(creative);
+    if(!graphId.test(id)||!text(creative.name)||pages.has(id)||creative.status==='DELETED')continue;
+    pages.set(id,{id,name:'Página usada em '+text(creative.name,135)});
+  }
+  const ids=[...pages.keys()];
+  if(ids.length){
+    try{
+      const details=await metaRead(config,'',{ids:ids.join(','),fields:richPageFields},fetcher);
+      for(const id of ids)if(text(details[id]?.name))pages.set(id,details[id]);
+    }catch(error){if(!permissionError(error))throw error;}
+  }
+  const rows=[...pages.values()].map(row=>item(row,'pages','Página')).filter(Boolean);
+  const next=sources.paging?.next&&text(sources.paging.cursors?.after,1024);
+  return {rows,next:next?'creative:'+next:null};
+}
+
 function pagesAt(config,path,after,fetcher){
   return variants(config,path,[richPageFields,'id,name'],after,fetcher);
 }
 
 async function metaPages(config,account,cursor,fetcher){
   if(cursor){
+    if(cursor.startsWith('creative:'))return pagesFromCreatives(config,account,cursor.slice('creative:'.length),fetcher);
     const [step,continuation]=cursor.split('~');
     const profile=step.startsWith('profile:'),after=step.slice(step.indexOf(':')+1);
     if(!/^(?:account|profile):.+/.test(step)||continuation&&!continuation.startsWith('profile:'))throw new MetaInputError('Atualize a seleção para carregar mais Páginas.');
@@ -71,12 +102,14 @@ async function metaPages(config,account,cursor,fetcher){
   const [accountPages,profilePages]=await Promise.allSettled([
     pagesAt(config,account+'/promote_pages',null,fetcher),pagesAt(config,'me/accounts',null,fetcher)
   ]);
-  if(accountPages.status==='rejected'&&profilePages.status==='rejected')throw accountPages.reason;
+  for(const reply of [accountPages,profilePages])if(reply.status==='rejected'&&!permissionError(reply.reason))throw reply.reason;
   const associated=accountPages.status==='fulfilled'?result(accountPages.value,'pages','Página'):{rows:[],next:null};
   const profile=profilePages.status==='fulfilled'?result(profilePages.value,'pages','Página'):{rows:[],next:null};
   const rows=new Map();
   for(const row of [...associated.rows,...profile.rows])if(!rows.has(row.id))rows.set(row.id,row);
-  return {rows:[...rows.values()],next:[associated.next&&'account:'+associated.next,profile.next&&'profile:'+profile.next].filter(Boolean).join('~')||null};
+  const next=[associated.next&&'account:'+associated.next,profile.next&&'profile:'+profile.next].filter(Boolean).join('~')||null;
+  if(!rows.size&&!next)return pagesFromCreatives(config,account,null,fetcher);
+  return {rows:[...rows.values()],next};
 }
 
 async function allowedPage(config,account,page,fetcher){
@@ -103,17 +136,48 @@ async function instagramAccounts(config,account,page,after,fetcher){
   if(page)await allowedPage(config,account,page,fetcher);
   const [linked,advertisable]=await Promise.allSettled([
     page&&!after?linkedInstagram(config,page,fetcher):[],
-    variants(config,account+'/instagram_accounts',['id,username,profile_pic','id,username'],after,fetcher)
+    accountInstagram(config,account,after,fetcher)
   ]);
   if(advertisable.status==='rejected'&&(linked.status!=='fulfilled'||!linked.value.length))throw advertisable.reason;
   const own=advertisable.status==='fulfilled'?result(advertisable.value,'instagram','Instagram'):{rows:[],next:null};
   const rows=new Map();
+  const key=row=>row.label==='Instagram'?row.id:row.label.toLowerCase();
   for(const raw of linked.status==='fulfilled'?linked.value:[]){
     const row=item(raw,'instagram','Instagram');
-    if(row)rows.set(row.id,row);
+    if(row)rows.set(key(row),row);
   }
-  for(const row of own.rows)if(!rows.has(row.id))rows.set(row.id,row);
+  for(const row of own.rows)if(!rows.has(key(row)))rows.set(key(row),row);
   return {rows:[...rows.values()],next:own.next};
+}
+
+async function accountInstagram(config,account,after,fetcher){
+  const fields=['id,username,profile_pic','id,username'];
+  const alternate=after?.startsWith('connected:');
+  if(!alternate){
+    try {
+      const profiles=await variants(config,account+'/instagram_accounts',fields,after,fetcher);
+      if(after||profiles.data?.length||profiles.paging?.next)return profiles;
+    }catch(error){if(after||!permissionError(error))throw error;}
+  }
+  const profiles=await variants(config,account+'/connected_instagram_accounts',fields,alternate?after.slice('connected:'.length):null,fetcher);
+  const next=profiles.paging?.next&&profiles.paging.cursors?.after;
+  return {...profiles,paging:next?{next:true,cursors:{after:'connected:'+next}}:undefined};
+}
+
+async function postsFromCreatives(config,account,kind,identity,after,fetcher){
+  const sources=await creativeSources(config,account,after,fetcher);
+  const rows=new Map();
+  for(const creative of sources.data||[]){
+    if(creative.status==='DELETED')continue;
+    const fb=kind==='facebook_posts';
+    const id=fb?storyId(creative):String(creative.source_instagram_media_id||'');
+    const owner=fb?pageFrom(creative):String(creative.instagram_user_id||creative.object_story_spec?.instagram_user_id||'');
+    if(!id||owner!==identity||fb&&!id.startsWith(identity+'_')||rows.has(id))continue;
+    const row=item({...creative,id},kind,fb?'Publicação do Facebook':'Publicação do Instagram');
+    if(row)rows.set(id,row);
+  }
+  const next=sources.paging?.next&&text(sources.paging.cursors?.after,1024);
+  return {rows:[...rows.values()],next:next?'creative:'+next:null};
 }
 
 async function pageCredential(config,page,fetcher){
@@ -128,7 +192,7 @@ export async function metaAssets(config,account,input,fetcher=fetch){
   if(!accountId.test(account))throw new MetaInputError('Selecione uma conta de anúncios válida.');
   const kind=String(input.kind||''),page=text(input.page_id,40),instagram=text(input.instagram_id,40);
   const cursor=text(input.after,2200);
-  if(cursor&&!/^[\w.:-]+={0,3}(?:~[\w.:-]+={0,3})?$/.test(cursor))throw new MetaInputError('Atualize a seleção para carregar mais resultados.');
+  if(cursor&&!/^[\w.:+/-]+={0,3}(?:~[\w.:+/-]+={0,3})?$/.test(cursor))throw new MetaInputError('Atualize a seleção para carregar mais resultados.');
   if(kind==='pages')return metaPages(config,account,cursor,fetcher);
   if(kind==='instagram')return instagramAccounts(config,account,page,cursor,fetcher);
   if(Object.hasOwn(sameAccountFields,kind)){
@@ -144,16 +208,28 @@ export async function metaAssets(config,account,input,fetcher=fetch){
       if(!profiles.next||scanned++>=6)throw new MetaInputError('O perfil não está disponível nesta conexão.');
       profiles=await instagramAccounts(config,account,page,profiles.next,fetcher);
     }
-    const media=await variants(config,instagram+'/media',['id,caption,media_type,media_url,thumbnail_url,timestamp'],cursor,fetcher);
-    return result(media,kind,'Publicação do Instagram');
+    if(!cursor.startsWith('creative:')){
+      try{
+        const media=await variants(config,instagram+'/media',['id,caption,media_type,media_url,thumbnail_url,timestamp'],cursor,fetcher);
+        const listing=result(media,kind,'Publicação do Instagram');
+        if(cursor||listing.rows.length||listing.next)return listing;
+      }catch(error){if(cursor||!permissionError(error))throw error;}
+    }
+    return postsFromCreatives(config,account,kind,instagram,cursor.replace(/^creative:/,''),fetcher);
   }
   if(['facebook_posts','lead_forms'].includes(kind)){
     await allowedPage(config,account,page,fetcher);
     const pageConfig=await pageCredential(config,page,fetcher);
     const edge=kind==='lead_forms'?'leadgen_forms':'promotable_posts';
     const fields=kind==='lead_forms'?['id,name,status,created_time']:['id,message,created_time,full_picture','id,message,created_time'];
-    const response=await variants(pageConfig,page+'/'+edge,fields,cursor,fetcher);
-    return result(response,kind,kind==='lead_forms'?'Formulário':'Publicação do Facebook');
+    if(!cursor.startsWith('creative:')){
+      try{
+        const response=await variants(pageConfig,page+'/'+edge,fields,cursor,fetcher);
+        const listing=result(response,kind,kind==='lead_forms'?'Formulário':'Publicação do Facebook');
+        if(kind==='lead_forms'||cursor||listing.rows.length||listing.next)return listing;
+      }catch(error){if(kind==='lead_forms'||cursor||!permissionError(error))throw error;}
+    }
+    if(kind==='facebook_posts')return postsFromCreatives(config,account,kind,page,cursor.replace(/^creative:/,''),fetcher);
   }
   throw new MetaInputError('Selecione uma opção da biblioteca da conta.');
 }

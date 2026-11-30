@@ -44,6 +44,29 @@ test('Meta post picker requests only an identity available through the selected 
  assert.equal(result.rows[0].thumbnail,'https://scontent.cdninstagram.com/fixture.jpg');
 });
 
+test('the fallback can reuse page identities and posts exposed by creatives of the selected account', async () => {
+ const {metaAssets}=await assets;
+ const seen=[];
+ const denied=()=>Response.json({error:{code:200,message:'Permission denied'}},{status:400});
+ const mock=async input=>{
+  const url=new URL(input),path=url.pathname.replace('/v25.0/','');
+  seen.push(path);
+  if(path==='act_200/promote_pages'||path==='me/accounts')return reply([]);
+  if(path==='act_200/adcreatives')return reply([
+   {id:'800',name:'Anúncio autorizado',object_story_spec:{page_id:'101'},effective_object_story_id:'101_200'},
+   {id:'801',name:'Anúncio excluído',actor_id:'102',effective_object_story_id:'102_201',status:'DELETED'}
+  ]);
+  if(path===''||path==='101'||path==='101/promotable_posts')return denied();
+  throw new Error('unexpected path '+path);
+ };
+ const pages=await metaAssets(config,'act_200',{kind:'pages'},mock);
+ assert.deepEqual(pages.rows.map(row=>[row.id,row.label]),[['101','Página usada em Anúncio autorizado']]);
+ await assert.rejects(metaAssets(config,'act_200',{kind:'facebook_posts',page_id:'102'},mock),/não aparece entre as identidades/);
+ assert.ok(!seen.includes('102/promotable_posts'));
+ const posts=await metaAssets(config,'act_200',{kind:'facebook_posts',page_id:'101'},mock);
+ assert.deepEqual(posts.rows.map(row=>[row.id,row.label]),[['101_200','Anúncio autorizado']]);
+});
+
 test('existing set settings expose the conversion and reject items from other ad accounts', async () => {
  const {metaParentSettings}=await assets;
  const mock=async()=>Response.json({id:'301',account_id:'200',campaign_id:'300',promotion:'private',destination_type:'ON_AD',optimization_goal:'LEAD_GENERATION',promoted_object:{page_id:'101'}});

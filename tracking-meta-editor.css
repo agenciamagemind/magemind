@@ -6,7 +6,7 @@
   box-shadow: var(--mm-glass-shadow);
 }
 #tracking-dialog:has(.mm-meta-platform) { width: min(570px, calc(100% - 28px)); }
-#tracking-dialog:has(.mm-meta-start) { width: min(720px, calc(100% - 28px)); }
+#tracking-dialog:has(.mm-meta-start) { width: min(720px, calc(100% - 28px)); overflow: hidden; }
 #tracking-dialog:has(.mm-meta-editor) { width: min(1230px, calc(100% - 32px)); max-height: 94dvh; overflow: hidden; }
 #tracking-dialog:has(:is(.mm-meta-platform, .mm-meta-start, .mm-meta-editor)) > .dialog-head {
   margin: 0;
@@ -20,7 +20,7 @@
   letter-spacing: -.025em;
 }
 .mm-meta-platform, .mm-meta-start, .mm-meta-editor { font-size: 13px; line-height: 1.55; }
-.mm-meta-platform, .mm-meta-start { padding: 20px 22px; }
+.mm-meta-platform { padding: 20px 22px; }
 .mm-meta-platform > p { color: var(--text2); margin: 0 0 16px; }
 .mm-meta-networks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 #tracking-dialog .mm-meta-network {
@@ -41,7 +41,9 @@
 #tracking-dialog .mm-meta-network:not(:disabled):hover { background: var(--accent-soft); border-color: var(--accent-line); }
 .mm-meta-network:not(:disabled) small { color: var(--accent-text); }
 
-.mm-meta-start { display: grid; gap: 20px; }
+.mm-meta-start-scroll { display: grid; gap: 18px; max-height: calc(88dvh - 145px); overflow: auto; padding: 16px 22px; overscroll-behavior: contain; }
+.mm-meta-start-footer { padding: 10px 22px; background: var(--bg2); border-top: 1px solid var(--border2); }
+.mm-meta-start-footer .mm-meta-error { max-height: 34px; }
 .mm-meta-start-modes { display: flex; flex-wrap: wrap; gap: 5px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
 #tracking-dialog :is(.mm-meta-start, .mm-meta-editor, .mm-meta-platform) button.quiet { min-height: 36px; }
 #tracking-dialog .mm-meta-start-modes button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-text); }
@@ -196,7 +198,7 @@
 @media (max-width: 690px) {
   #tracking-dialog:has(.mm-meta-editor) { width: calc(100% - 18px); }
   #tracking-dialog:has(:is(.mm-meta-platform, .mm-meta-start, .mm-meta-editor)) > .dialog-head { padding-inline: 13px; }
-  .mm-meta-platform, .mm-meta-start { padding: 12px; }
+  .mm-meta-platform, .mm-meta-start-scroll, .mm-meta-start-footer { padding: 12px; }
   .mm-meta-objectives > div, .mm-meta-fields { grid-template-columns: minmax(0, 1fr); }
   .mm-meta-editor { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
   .mm-meta-tree { grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 5px; border-right: 0; border-bottom: 1px solid var(--border2); }

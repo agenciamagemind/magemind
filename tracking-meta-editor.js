@@ -138,8 +138,8 @@
    const group=flow.plan==='ad'?select('start-group','Conjunto existente',[['','Selecione pelo nome'],...groups.map(r=>[r.entity_id,r.name])],flow.groupId):'';
    content=grid(account+campaign+inside+group);
   }
-  ctx.modal('Criar no Meta Ads','<section class="mm-meta-start" data-wizard-root>'+modes+content+formError+
-   '<div class="mm-meta-footer">'+control('Voltar','platform')+control('Continuar','start-continue',true)+'</div></section>');
+  ctx.modal('Criar no Meta Ads','<section class="mm-meta-start" data-wizard-root><div class="mm-meta-start-scroll">'+modes+content+'</div>'+
+   '<div class="mm-meta-start-footer">'+formError+'<div class="mm-meta-footer">'+control('Voltar','platform')+control('Continuar','start-continue',true)+'</div></div></section>');
   wire();
   if(focus)dlg().querySelector('[data-edit="'+focus+'"]')?.focus({preventScroll:true});
  }
@@ -442,7 +442,7 @@
    return '<button type="button" class="quiet mm-meta-asset" data-wizard="asset-select" data-id="'+esc(row.id)+'" aria-pressed="'+Boolean(checked)+'">'+
     avatar(row)+'<span><strong>'+esc(row.label)+'</strong>'+(row.detail?'<small>'+esc(row.detail)+'</small>':'')+'</span></button>';
   }).join('')+'</div>'+
-   (matches.length?'':'<p>'+(query?'Nenhum resultado nesta página.':'A Meta não retornou itens para esta conexão.')+'</p>')+
+   (matches.length?'':'<p>'+(query?'Nenhum resultado nesta página.':'A Meta não retornou itens. Confira as permissões desta biblioteca em Conexões.')+'</p>')+
    '<div class="mm-meta-asset-actions">'+(listing.next?control('Carregar mais','asset-more'):'')+
    (Array.isArray(selected)?control('Concluir seleção','asset-done'):'')+'</div>';
  }
