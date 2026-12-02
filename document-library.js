@@ -5,7 +5,7 @@
   const file=$('doc-file').files?.[0];
   $('doc-picker-title').textContent=file?file.name:editDocId?'Selecionar outro arquivo':'Selecionar arquivo';
   const size=file&&(file.size<1024?`${file.size} bytes`:`${new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(file.size/1024)} KB`);
-  $('doc-picker-sub').textContent=file?`${size} · Clique para trocar`:editDocId?'Mantenha o atual ou escolha uma nova versão.':'PDF, imagens e documentos do Office';
+  $('doc-picker-sub').textContent=file?`${size} · Clique para trocar`:editDocId?'Mantenha o atual ou escolha uma nova versão.':'PDF, JPG, PNG, WebP, TXT, CSV, DOCX, XLSX ou PPTX · até 5 MB';
   $('doc-upload-error').hidden=true;
  }
  function reset(){selected();$('doc-upload-error').textContent='';}

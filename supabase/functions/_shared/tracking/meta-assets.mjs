@@ -1,5 +1,7 @@
 import {metaRead} from './adapters.mjs';
 import {MetaInputError,assertMetaItemAvailable,canAdjustMetaAdSet,metaPublisherPlatforms} from './meta-management.mjs';
+import {imageLimits, inspectImage, MediaError} from '../../media-files/image-format.js';
+import {verifyVideo} from './video-format.mjs';
 
 const graphId=/^\d{1,40}$/;
 const accountId=/^act_\d{1,24}$/;
@@ -18,7 +20,7 @@ const richPageFields='id,name,picture{url}';
 const pageNameFallback=id=>'Página · final '+id.slice(-6);
 const mediaTypes={'image/jpeg':'image','image/png':'image','video/mp4':'video','video/quicktime':'video'};
 export const mediaMaxBytes=20*1024*1024;
-export const imageMaxBytes=10*1024*1024;
+export const imageMaxBytes=imageLimits.ad.bytes;
 
 function providerImage(value){
   try {
@@ -288,12 +290,13 @@ async function validateUpload(file){
   if(!file||typeof file.arrayBuffer!=='function'||!Object.hasOwn(mediaTypes,file.type))throw new MetaInputError('Selecione uma imagem JPG ou PNG, ou um vídeo MP4 ou MOV.');
   const kind=mediaTypes[file.type];
   if(file.size<=0||file.size>(kind==='image'?imageMaxBytes:mediaMaxBytes))throw new MetaInputError('O tamanho máximo é de 10 MB para imagens e 20 MB para vídeos.');
-  const bytes=new Uint8Array(await file.slice(0,16).arrayBuffer());
-  const magic=new TextDecoder().decode(bytes.slice(4,8));
-  const valid=file.type==='image/jpeg'?bytes[0]===255&&bytes[1]===216&&bytes[2]===255:
-    file.type==='image/png'?bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71:
-      ['ftyp','moov','mdat','wide','free'].includes(magic);
-  if(!valid)throw new MetaInputError('O conteúdo do arquivo não corresponde ao formato escolhido.');
+  try {
+    if(kind==='image')await inspectImage(file,imageLimits.ad,{verifyPixels:true});
+    else await verifyVideo(file);
+  } catch(error) {
+    if(error instanceof MediaError)throw new MetaInputError(error.message);
+    throw error;
+  }
   return kind;
 }
 

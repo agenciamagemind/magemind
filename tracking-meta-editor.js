@@ -257,8 +257,8 @@
   const selection=picker(...optionsByMode[mode]);
   const managed=['image','video','carousel'].includes(mode);
   const uploader=managed?'<div class="mm-meta-upload-row"><label class="quiet mm-meta-upload">'+icon('M12 16V4m-5 5 5-5 5 5M5 16v4h14v-4')+
-   '<span>Enviar '+(mode==='video'?'vídeo':'imagem')+'</span><input type="file" data-media-file accept="'+(mode==='video'?'video/mp4,video/quicktime':'image/jpeg,image/png')+'"></label>'+
-   '<span data-upload-status role="status">'+(mode==='video'?'MP4 ou MOV · até 20 MB':'JPG ou PNG · até 10 MB')+'</span></div>':'';
+   '<span>Enviar '+(mode==='video'?'vídeo':'imagem')+'</span><input type="file" data-media-file accept="'+(mode==='video'?'video/mp4,video/quicktime':'image/jpeg,image/png,image/webp')+'"></label>'+
+   '<span data-upload-status role="status">'+(mode==='video'?'MP4 ou MOV · até 20 MB':'JPG, PNG ou WebP · até 10 MB')+'</span></div>':'';
   const carousel=mode==='carousel'&&a.carousel.length?'<ol class="mm-meta-carousel">'+a.carousel.map((item,index)=>'<li>'+avatar(item)+'<span>'+esc(item.label)+'</span>'+
    control('Remover','remove-card',false,'data-index="'+index+'"')+'</li>').join('')+'</ol>':'';
   const copy=managed?section('Texto e destino',grid(field('ad.headline','Título',a.headline,'maxlength="160"')+
@@ -507,15 +507,20 @@
   if(!file)return;
   if(flow.uploading)throw new Error('Aguarde o envio da mídia atual.');
   if(flow.ad.creativeMode==='carousel'&&flow.ad.carousel.length>=10)throw new Error('Remova uma imagem para poder adicionar outra ao carrossel.');
-  if(file.size>(file.type.startsWith('image/')?10:20)*1024*1024)throw new Error('O arquivo excede o limite de tamanho desta mídia.');
   const draft=flow,source=draft.ad.creativeMode;
   const body=new FormData();
   for(const [key,value] of Object.entries(assetScope()))body.append(key,value);
-  body.append('file',file);
-  status.textContent='Enviando para a conta Meta…';
+  status.textContent='Verificando o arquivo…';
   draft.uploading=true;
   let asset;
-  try{({asset}=await ctx.edge(body));}
+  try{
+   if(source==='video'&&file.size>20*1024*1024)throw new Error('O vídeo deve ter até 20 MB.');
+   const media=source==='video'?file:await MagemindMedia.forMeta(file);
+   if(flow!==draft||!active())return;
+   body.append('file',media,source==='video'?file.name:file.name.replace(/\.[^.]+$/,'')+(media.type==='image/png'?'.png':'.jpg'));
+   status.textContent='Enviando para a conta Meta…';
+   ({asset}=await ctx.edge(body));
+  }
   finally{draft.uploading=false;}
   if(flow!==draft||!active())return;
   const kind=asset.kind==='video'?'videos':'images',key=assetKey(kind,{});

@@ -6,6 +6,7 @@ import {metaConfig,sessionId} from '../_shared/tracking-oauth.ts';
 import {metaColumnReport,metaColumnRequest} from '../_shared/tracking/meta-column-report.mjs';
 import {MetaInputError,metaAssetWriteFailure,metaCreateInput,metaCopyInput,metaCreate,metaCopy,metaCreationOptions,metaCreativeDetail,metaEditInput,metaEditSettings,metaEditTarget,metaEdit} from '../_shared/tracking/meta-management.mjs';
 import {metaAssets,metaParentSettings,metaUpload,mediaMaxBytes} from '../_shared/tracking/meta-assets.mjs';
+import {BodyLimitError,boundedBlob} from '../media-files/request-body.mjs';
 const rpc=async(db:any,name:string,args:any={})=>{const r=await db.rpc(name,args);if(r.error)throw r.error;return r.data;};
 const supported=(a:any)=>/^act_\d+$/.test(a.account_id)&&['BRL','USD','EUR','JPY','KWD'].includes(a.currency)&&!!a.timezone_name;
 const authorizationCodes=new Set(['token_revoked','meta_confirmation_required','meta_read_denied','provider_http_400_200','provider_http_400_10']);
@@ -76,19 +77,13 @@ async function managementFailure(db:any,integration:any,config:any,error:any){
 }
 async function uploadRequest(req:Request){
  const max=mediaMaxBytes+128*1024;
- if(Number(req.headers.get('content-length'))>max)throw new MetaInputError('O arquivo ultrapassa o limite de 20 MB.');
- const reader=req.body?.getReader();
- if(!reader)throw new MetaInputError('Selecione um arquivo para enviar à Meta.');
- const chunks:Uint8Array[]=[];let size=0;
- while(true){
-  const {done,value}=await reader.read();
-  if(done)break;
-  size+=value.byteLength;
-  if(size>max){await reader.cancel();throw new MetaInputError('O arquivo ultrapassa o limite de 20 MB.');}
-  chunks.push(value);
+ try{
+  const payload=await boundedBlob(req,max,'O arquivo ultrapassa o limite de 20 MB.');
+  const form=await new Response(payload,{headers:{'Content-Type':req.headers.get('content-type')||''}}).formData();
+  return {action:'meta_upload',workspace:String(form.get('workspace')||''),integration:String(form.get('integration')||''),file:form.get('file')};
+ }catch(error){
+  throw new MetaInputError(error instanceof BodyLimitError?error.message:'Selecione um arquivo válido para enviar à Meta.');
  }
- const form=await new Response(new Blob(chunks as BlobPart[]),{headers:{'Content-Type':req.headers.get('content-type')||''}}).formData();
- return {action:'meta_upload',workspace:String(form.get('workspace')||''),integration:String(form.get('integration')||''),file:form.get('file')};
 }
 async function installMetaAccounts(db:any,grant:string,userId:string,sid:string,accounts:any[]){
  try{return await rpc(db,'tracking_install_oauth_accounts',{g:grant,u:userId,s:sid,accounts});}

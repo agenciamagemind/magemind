@@ -397,7 +397,7 @@
             <section class="mm-gallery" aria-labelledby="mm-gallery-title">
               <div class="mm-gallery-header"><h3 id="mm-gallery-title">Galeria de fundos</h3>
                 <button class="btn btn-ghost btn-xs" type="button" data-view-crop aria-label="Ajustar enquadramento">Enquadrar</button></div>
-              <input type="file" name="image" accept="image/jpeg,image/png,image/webp,image/avif,image/heic,image/heif" hidden>
+              <input type="file" name="image" accept="image/jpeg,image/png,image/webp" hidden>
               <div class="mm-gallery-scroll"><div class="mm-gallery-grid">
                 <button type="button" class="mm-wallpaper-option mm-wallpaper-upload" data-open-wallpaper-file>
                   <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -417,12 +417,12 @@
   }
 
   async function prepareImage(file) {
-    if (!file || file.size > 25 * 1024 * 1024) throw new Error('Escolha uma imagem de até 25 MB.');
-    const url = URL.createObjectURL(file);
+    const {type} = await MagemindMedia.inspect(file);
+    const url = URL.createObjectURL(file.slice(0, file.size, type));
     try {
       const img = new Image();
       img.src = url;
-      await img.decode();
+      try { await img.decode(); } catch { throw new Error('Não foi possível ler esta imagem.'); }
       const scale = Math.min(1, 2304 / Math.max(img.naturalWidth, img.naturalHeight));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
@@ -432,7 +432,7 @@
       for (const [type, quality] of [['image/webp', .87], ['image/jpeg', .82], ['image/jpeg', .66]]) {
         const blob = await new Promise(resolve => canvas.toBlob(resolve, type, quality));
         if (blob?.type === type && blob.size <= 3 * 1024 * 1024) {
-          return {blob, width: canvas.width, height: canvas.height, extension: type === 'image/webp' ? 'webp' : 'jpg'};
+          return {blob, width: canvas.width, height: canvas.height};
         }
       }
       throw new Error('Não foi possível preparar a imagem. Tente outra imagem.');
@@ -457,8 +457,8 @@
       const url = URL.createObjectURL(image.blob);
       chooseImage({...image, url, fileUrl: url});
       status.textContent = 'Imagem do dispositivo selecionada.';
-    } catch {
-      if (draft === edit && edit.selection === selection) status.textContent = 'Não foi possível abrir essa imagem. Use JPG, PNG ou WebP de até 25 MB.';
+    } catch (error) {
+      if (draft === edit && edit.selection === selection) status.textContent = error.message;
     } finally {
       if (draft === edit && edit.selection === selection) {
         edit.preparing = false;
@@ -546,10 +546,11 @@
         if (current === generation) backgrounds.delete(section);
       } else {
         if (edit.blob) {
-          const path = [id, section, crypto.randomUUID() + '.' + edit.extension].join('/');
-          const {error} = await storage().upload(path, edit.blob);
-          if (error) throw error;
-          uploaded = path;
+          const result = await MagemindMedia.save(edit.blob, 'background', section);
+          uploaded = result.path;
+          if (current !== generation) return;
+          edit.width = result.width;
+          edit.height = result.height;
         }
         const removing = mode === 'remove';
         row = {

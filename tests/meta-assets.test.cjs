@@ -102,9 +102,12 @@ test('upload rejects mismatched data and sends image and video to the documented
   requests.push([url.hostname,url.pathname,file.name,init.redirect]);
   return Response.json(isImage?{images:{'banner.png':{hash,url:'https://scontent.fbcdn.net/fixture.png'}}}:{id:'400'});
  };
- const png=new File([new Uint8Array([137,80,78,71,13,10,26,10])],'banner.png',{type:'image/png'});
- const video=new File([new Uint8Array([0,0,0,12,102,116,121,112,109,112,52,50])],'video.mp4',{type:'video/mp4'});
+ const fixtures=require('./upload-fixtures.cjs');
+ const {crc32}=await import('../supabase/functions/media-files/image-format.js');
+ const png=new File([fixtures.png(1920,1080,crc32)],'banner.png',{type:'image/png'});
+ const video=new File([fixtures.video(1920,1080)],'video.mp4',{type:'video/mp4'});
  await assert.rejects(metaUpload(config,'act_200',new File(['plain text'],'fake.png',{type:'image/png'}),mock),/não corresponde/);
+ await assert.rejects(metaUpload(config,'act_200',new File([fixtures.video(8192,2160)],'oversize.mp4',{type:'video/mp4'}),mock),/4096 px/);
  assert.equal(requests.length,0);
  assert.equal((await metaUpload(config,'act_200',png,mock)).id,hash);
  assert.equal((await metaUpload(config,'act_200',video,mock)).processing,true);
