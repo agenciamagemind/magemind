@@ -1,9 +1,79 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
 
 const contracts = import('../supabase/functions/_shared/tracking/contracts.mjs');
 const webhooks = import('../supabase/functions/_shared/tracking/webhooks.mjs');
 const adapters = import('../supabase/functions/_shared/tracking/adapters.mjs');
+
+const feeEditor = fs.readFileSync(require.resolve('../tracking-fees.js'), 'utf8');
+const testFees = () => {
+  const window = {};
+  vm.runInNewContext(feeEditor, {window, document:{addEventListener(){}}});
+  return window.MagemindTrackingFees;
+};
+
+function feeForm(method, values, tiers = []) {
+  return {
+    elements: {
+      fee_method:{value:method},
+      ...Object.fromEntries(Object.entries(values).map(([name,value]) => [name,{value}]))
+    },
+    querySelectorAll(selector) {
+      if(selector==='[data-fee-tier]')return tiers.map(feeTier=>({dataset:{feeTier}}));
+      return Object.keys(values).filter(name=>/^fee_installment_\d+_rate$/.test(name)).map(name=>({name}));
+    }
+  };
+}
+
+const minor = (value,scale) => {
+  if(!value)return null;
+  if(!/^\d+(,\d+)?$/.test(value))throw new Error('Invalid fixture amount');
+  return Math.round(Number(value.replace(',','.'))*10**scale);
+};
+const persisted = (form,currency='BRL') => JSON.parse(JSON.stringify(testFees().read(form,currency,minor)));
+
+test('card-only fees omit previously saved Pix rates and tiers',()=>{
+  const form = feeForm('card',{
+    fee_pix_rate:'6,48',fee_card_rate:'6,48',fee_card_fixed:'0,99',
+    fee_installment_3_rate:'8,50',
+    tier_0_min:'0',tier_0_max:'20',fee_tier_0_pix_rate:'1,00',
+    tier_1_min:'25',tier_1_max:'50',fee_tier_1_card_rate:'7,00',fee_tier_1_pix_rate:'2,00'
+  },['0','1']);
+  assert.deepEqual(persisted(form),{
+    card:{rate_bps:648,amount_minor:99},installments:{3:{rate_bps:850,amount_minor:99}},
+    tiers:[{min_minor:2500,max_minor:5000,card:{rate_bps:700,amount_minor:0}}]
+  });
+});
+
+test('Pix excludes dormant card inputs while both methods retain different amounts',()=>{
+  const pix = feeForm('pix',{fee_pix_rate:'1,00',fee_pix_fixed:'0,99',fee_card_rate:'invalid',fee_installment_2_rate:'invalid'});
+  assert.deepEqual(persisted(pix),{pix:{rate_bps:100,amount_minor:99},installments:{},tiers:[]});
+  const both = feeForm('both',{fee_pix_rate:'0',fee_pix_fixed:'0,99',fee_card_rate:'6,48',fee_card_fixed:'1,50'});
+  assert.deepEqual(persisted(both),{pix:{rate_bps:0,amount_minor:99},card:{rate_bps:648,amount_minor:150},installments:{},tiers:[]});
+  assert.throws(()=>persisted(feeForm('both',{fee_pix_rate:'1'})),/Preencha uma taxa para Pix e outra para Cartão/);
+  assert.throws(()=>persisted(feeForm('card',{fee_pix_rate:'1'})),/meio de pagamento selecionado/);
+});
+
+test('editing restores Pix, card or both from the saved payment schedule',()=>{
+  const fees=testFees();
+  const tariff={rate_bps:648,amount_minor:0};
+  for(const [method,schedule] of [
+    ['pix',{pix:tariff}],
+    ['card',{card:tariff}],
+    ['card',{installments:{2:tariff}}],
+    ['both',{pix:tariff,card:tariff}],
+    ['both',{card:tariff,tiers:[{min_minor:0,max_minor:20,pix:tariff}]}]
+  ]){
+    const methodInput={};
+    const fields={querySelector:()=>methodInput,querySelectorAll:()=>[]};
+    fees.fill({querySelector:selector=>selector==='[data-fee-editor]'?fields:null},'','BRL',schedule);
+    assert.equal(methodInput.value,method);
+    assert.match(fields.innerHTML,new RegExp('data-fee-tab="'+method+'" aria-pressed="true"'));
+    assert.equal((fields.innerHTML.match(/aria-pressed="true"/g)||[]).length,1);
+  }
+});
 
 test('normalized order preserves a valid installment count only for card payments', async () => {
   const {validateOrder} = await contracts;

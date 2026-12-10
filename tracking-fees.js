@@ -92,17 +92,29 @@
     return `<label>Percentual (%) <span class="sr-only">${label}</span><input name="fee_${key}_rate" inputmode="decimal" placeholder="0,00" value="${number(tariff?.rate_bps, 2)}"></label>
       <label>Fixo por venda (${currency}) <span class="sr-only">${label}</span><input name="fee_${key}_fixed" inputmode="decimal" placeholder="0,00" value="${number(tariff?.amount_minor, decimals[currency])}"></label>`;
   }
-  function editor(schedule = {}, currency) {
+  function savedMethod(schedule) {
+    const pix = schedule.pix || schedule.tiers?.some(tier => tier.pix);
+    const card = schedule.card || Object.keys(schedule.installments || {}).length || schedule.tiers?.some(tier => tier.card);
+    return pix && card ? 'both' : card ? 'card' : 'pix';
+  }
+
+  function includesMethod(selection, method) {
+    return selection === 'both' || selection === method;
+  }
+
+  function editor(schedule, currency, selection) {
     const count = new Set([...Array.from({length: 12}, (_, index) => index + 1), ...Object.keys(schedule.installments || {}).map(Number)]);
     const tiers = schedule.tiers || [];
-    return `<div class="mt-fee-tabs" role="group" aria-label="Meio de pagamento">
-        <button type="button" data-fee-tab="pix" aria-pressed="true">Pix</button>
-        <button type="button" data-fee-tab="card" aria-pressed="false">Cartão</button>
-        <button type="button" data-fee-tab="both" aria-pressed="false">Ambos</button>
+    return `<input type="hidden" name="fee_method" value="${selection}">
+      <p class="small"><strong>Aplicar taxa em</strong></p>
+      <div class="mt-fee-tabs" role="group" aria-label="Aplicar taxa em">
+        <button type="button" data-fee-tab="pix" aria-pressed="${selection === 'pix'}">Pix</button>
+        <button type="button" data-fee-tab="card" aria-pressed="${selection === 'card'}">Cartão</button>
+        <button type="button" data-fee-tab="both" aria-pressed="${selection === 'both'}">Ambos</button>
       </div>
-      <div data-fee-panel="pix" class="mt-fee-panel"><strong class="mt-fee-method" hidden>Pix</strong><div class="mt-fee-inputs">${inputs('pix', schedule.pix, currency, 'Pix')}</div></div>
-      <div data-fee-panel="card" class="mt-fee-panel" hidden>
-        <strong class="mt-fee-method" hidden>Cartão</strong><div class="mt-fee-inputs">${inputs('card', schedule.card, currency, 'Cartão')}</div>
+      <div data-fee-panel="pix" data-fee-fields="pix" class="mt-fee-panel"${includesMethod(selection, 'pix') ? '' : ' hidden'}><strong class="mt-fee-method"${selection === 'both' ? '' : ' hidden'}>Pix</strong><div class="mt-fee-inputs">${inputs('pix', schedule.pix, currency, 'Pix')}</div></div>
+      <div data-fee-panel="card" data-fee-fields="card" class="mt-fee-panel"${includesMethod(selection, 'card') ? '' : ' hidden'}>
+        <strong class="mt-fee-method"${selection === 'both' ? '' : ' hidden'}>Cartão</strong><div class="mt-fee-inputs">${inputs('card', schedule.card, currency, 'Cartão')}</div>
         <details class="mt-fee-installments">
           <summary>Tarifa por número de parcelas</summary>
           <p class="small">Informe o percentual total para cada número de parcelas. Campos vazios usam a tarifa padrão do cartão.</p>
@@ -118,12 +130,24 @@
             <label>De (${currency})<input name="tier_${index}_min" inputmode="decimal" value="${number(tier.min_minor, decimals[currency])}"></label>
             <label>Até (${currency})<input name="tier_${index}_max" inputmode="decimal" value="${number(tier.max_minor, decimals[currency])}"></label>
           </div>
-          <span>Pix</span><div class="mt-fee-inputs">${inputs('tier_' + index + '_pix', tier.pix, currency, 'Pix na faixa')}</div>
-          <span>Cartão</span><div class="mt-fee-inputs">${inputs('tier_' + index + '_card', tier.card, currency, 'cartão na faixa')}</div>
+          <div data-fee-fields="pix"${includesMethod(selection, 'pix') ? '' : ' hidden'}><span>Pix</span><div class="mt-fee-inputs">${inputs('tier_' + index + '_pix', tier.pix, currency, 'Pix na faixa')}</div></div>
+          <div data-fee-fields="card"${includesMethod(selection, 'card') ? '' : ' hidden'}><span>Cartão</span><div class="mt-fee-inputs">${inputs('tier_' + index + '_card', tier.card, currency, 'cartão na faixa')}</div></div>
           <button type="button" class="quiet mt-fee-danger" data-fee-remove-tier>Remover faixa</button>
         </div>`).join('')}
       </details>` : ''}
-      <p class="small">Deixe os dois campos de um meio vazios para não aplicar uma tarifa a ele. O valor informado pelo checkout tem prioridade.</p>`;
+      <p class="small">Só os meios selecionados serão salvos. As taxas da integração ou do checkout têm prioridade sobre regras gerais. Se o checkout informar o valor cobrado, a Magemind usa esse valor.</p>`;
+  }
+
+  function selectMethod(host, selection) {
+    host.querySelector('[name="fee_method"]').value = selection;
+    for (const button of host.querySelectorAll('[data-fee-tab]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.feeTab === selection));
+    }
+    for (const group of host.querySelectorAll('[data-fee-fields]')) {
+      group.hidden = !includesMethod(selection, group.dataset.feeFields);
+      for (const input of group.querySelectorAll('input')) input.disabled = group.hidden;
+    }
+    for (const label of host.querySelectorAll('.mt-fee-method')) label.hidden = selection !== 'both';
   }
 
   function suggestions(provider) {
@@ -143,13 +167,27 @@
     host.innerHTML = (currency === 'BRL' ? suggestions(provider) : '') + '<div data-fee-editor></div>';
     const select = host.querySelector('[name="fee_reference"]');
     if (select && withDefault && !schedule) select.value = '0';
-    host.querySelector('[data-fee-editor]').innerHTML = editor(schedule || (select?.value ? preset.options[Number(select.value)][1] : {}), currency);
+    const fields = host.querySelector('[data-fee-editor]');
+    const reference = () => select?.value ? preset.options[Number(select.value)][1] : {};
+    const render = (values, selection) => {
+      fields.innerHTML = editor(values, currency, selection);
+      selectMethod(fields, selection);
+    };
+    const initial = schedule || reference();
+    render(initial, savedMethod(initial));
     select?.addEventListener('change', () => {
-      host.querySelector('[data-fee-editor]').innerHTML = editor(select.value ? preset.options[Number(select.value)][1] : {}, currency);
+      const values = reference();
+      const selection = schedule || fields.dataset.feeMethodSelected === 'true'
+        ? fields.querySelector('[name="fee_method"]').value : savedMethod(values);
+      render(values, selection);
     });
   }
 
   function read(form, currency, minorInput) {
+    const selection = form.elements.fee_method?.value;
+    if (!['pix', 'card', 'both'].includes(selection)) throw new Error('Selecione o meio de pagamento da taxa.');
+    const usePix = includesMethod(selection, 'pix');
+    const useCard = includesMethod(selection, 'card');
     const parse = (name, scale) => minorInput(form.elements[name]?.value.trim(), scale);
     const readPrice = (key, fallback) => {
       const rate = parse('fee_' + key + '_rate', 2);
@@ -158,25 +196,31 @@
       if (rate > 10000) throw new Error('O percentual deve estar entre 0 e 100%.');
       return price(rate ?? fallback?.rate_bps ?? 0, amount ?? fallback?.amount_minor ?? 0);
     };
-    const pix = readPrice('pix');
-    const card = readPrice('card');
+    const pix = usePix ? readPrice('pix') : undefined;
+    const card = useCard ? readPrice('card') : undefined;
     const overrides = {};
-    for (const input of form.querySelectorAll('[name^=fee_installment_][name$=_rate]')) {
+    for (const input of useCard ? form.querySelectorAll('[name^=fee_installment_][name$=_rate]') : []) {
       const count = input.name.split('_')[2];
       const tariff = readPrice('installment_' + count, card);
       if (tariff) overrides[count] = tariff;
     }
-    if (!pix && !card && !Object.keys(overrides).length) throw new Error('Configure ao menos uma tarifa de Pix ou cartão.');
-    const tiers = [...form.querySelectorAll('[data-fee-tier]')].map(row => {
+    if (!pix && !card && !Object.keys(overrides).length) throw new Error('Preencha a taxa do meio de pagamento selecionado.');
+    const tiers = [];
+    for (const row of form.querySelectorAll('[data-fee-tier]')) {
       const key = 'tier_' + row.dataset.feeTier;
+      const pix = usePix ? readPrice(key + '_pix') : undefined;
+      const card = useCard ? readPrice(key + '_card') : undefined;
+      if (!pix && !card) continue;
       const min_minor = parse(key + '_min', decimals[currency]);
       const max_minor = parse(key + '_max', decimals[currency]);
-      const pix = readPrice(key + '_pix');
-      const card = readPrice(key + '_card');
-      if (min_minor == null || max_minor == null || max_minor < min_minor || (!pix && !card)) throw new Error('Confira as tarifas e os limites da faixa de preço.');
-      return {min_minor, max_minor, pix, card};
-    }).sort((a, b) => a.min_minor - b.min_minor);
-    return {pix, card, installments: overrides, tiers};
+      if (min_minor == null || max_minor == null || max_minor < min_minor) throw new Error('Confira os limites da faixa de preço.');
+      tiers.push({min_minor, max_minor, ...(pix && {pix}), ...(card && {card})});
+    }
+    if (selection === 'both' && savedMethod({pix, card, installments: overrides, tiers}) !== 'both') {
+      throw new Error('Preencha uma taxa para Pix e outra para Cartão ou selecione apenas um meio de pagamento.');
+    }
+    tiers.sort((a, b) => a.min_minor - b.min_minor);
+    return {...(pix && {pix}), ...(card && {card}), installments: overrides, tiers};
   }
 
   function description(rule, money) {
@@ -194,13 +238,9 @@
   document.addEventListener('click', event => {
     const tab = event.target.closest('[data-fee-tab]');
     if (tab) {
-      const editor = tab.closest('[data-fee-editor]');
-      for (const button of editor.querySelectorAll('[data-fee-tab]')) button.setAttribute('aria-pressed', String(button === tab));
-      const bothMethods = tab.dataset.feeTab === 'both';
-      for (const panel of editor.querySelectorAll('[data-fee-panel]')) {
-        panel.hidden = !bothMethods && panel.dataset.feePanel !== tab.dataset.feeTab;
-        panel.querySelector('.mt-fee-method').hidden = !bothMethods;
-      }
+      const fields = tab.closest('[data-fee-editor]');
+      fields.dataset.feeMethodSelected = 'true';
+      selectMethod(fields, tab.dataset.feeTab);
     }
     event.target.closest('[data-fee-remove-tier]')?.closest('[data-fee-tier]').remove();
   });
