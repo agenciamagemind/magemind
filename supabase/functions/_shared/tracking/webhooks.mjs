@@ -92,7 +92,7 @@ export function normalizePerfectPay(p,c){
   customer:customer(p.code,p.customer?.full_name,p.customer?.email,[p.customer?.phone_area_code,p.customer?.phone_number].filter(Boolean).join('')),
   items:[{external_product_id:String(p.product?.code||''),name:String(p.product?.name||'Produto'),quantity:Number(p.quantity||p.plan?.quantity||1),amount_minor:gross}],tracking:p.metadata||{},payment_method:type,installments:p.installments,renewal:Number(p.payment_type_enum)===4,money_components:{...times.money_components,net_includes_gateway:true}});
 }
-const cartpandaOrder = payload => payload.order || payload.data?.order || payload;
+const cartpandaOrder = payload => payload?.order || payload?.data?.order || payload || {};
 
 function confirmedCartpandaAppmaxPayment(order) {
  const payment = order.payment;
@@ -108,14 +108,14 @@ function confirmedCartpandaAppmaxPayment(order) {
 
 function webhookTestStatus(provider, payload) {
  const flagged = value => ['1','true'].includes(String(value).toLowerCase());
- const order = provider === 'cartpanda' ? cartpandaOrder(payload) : payload.order;
- if ([payload.is_test, payload.test, order?.is_test, order?.test].some(flagged)) return 'test';
+ const order = provider === 'cartpanda' ? cartpandaOrder(payload) : payload?.order;
+ if ([payload?.is_test, payload?.test, order?.is_test, order?.test].some(flagged)) return 'test';
  if (provider !== 'cartpanda') return 'live';
  if ([order.shop?.cartxpayments_mode, order.payment?.mode].some(mode => /^(sandbox|test)$/i.test(mode ?? ''))
   || flagged(order.payment?.is_test) || flagged(order.payment?.test)) return 'test';
  // The legacy flag also appears on real Appmax checkouts. Some webhooks omit
  // the payment data the authenticated orders API provides for verification.
- if ([payload.is_cartx_test, order.is_cartx_test].some(flagged) && !confirmedCartpandaAppmaxPayment(order)) return 'unverified';
+ if ([payload?.is_cartx_test, order.is_cartx_test].some(flagged) && !confirmedCartpandaAppmaxPayment(order)) return 'unverified';
  return 'live';
 }
 
@@ -124,13 +124,14 @@ export function isSyntheticWebhook(provider, payload) {
 }
 
 export function cartpandaWebhookNeedsConfirmation(payload) {
- return webhookTestStatus('cartpanda', payload) === 'unverified' &&
-  /^[1-9][0-9]*$/.test(String(cartpandaOrder(payload).id ?? ''));
+ return webhookTestStatus('cartpanda', payload) === 'unverified';
 }
 
 export function cartpandaWebhookAttribution(payload) {
  const order=cartpandaOrder(payload);
- return {orderId:String(order.id),tracking:cartpandaTracking(order)};
+ const orderId=String(order.id??'');
+ if(!/^[1-9][0-9]{0,19}$/.test(orderId))return null;
+ return {orderId,tracking:cartpandaTracking(order)};
 }
 
 export function normalizeCartpanda(payload,c){

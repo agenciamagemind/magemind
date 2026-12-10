@@ -27,5 +27,11 @@ function integrationNotification(notification={}){
  return {title:'Integração requer atenção',body:prefix+': '+health.reason+' '+health.action};
 }
 
-window.MagemindIntegrationHealth={integrationHealth,integrationNotification};
+function isCartpandaOrderReviewNotification(notification){
+ const provider=notification.integration_provider||notification.order_snapshot?.provider;
+ const code=notification.incident_error_code||notification.order_snapshot?.error_code;
+ return notification.category==='failure'&&provider==='cartpanda'&&code==='payload_incomplete';
+}
+
+window.MagemindIntegrationHealth={integrationHealth,integrationNotification,isCartpandaOrderReviewNotification};
 })();

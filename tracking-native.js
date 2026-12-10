@@ -1103,7 +1103,9 @@
  async function pollNotifications(){
   if(observer()||notificationPollRunning)return;
   notificationPollRunning=true;try{
-  if(!await ready())return;const uid=user.user_id,items=await api('/notifications');if(DB.me?.id!==uid)return;
+  if(!await ready())return;
+  const uid=user.user_id,notifications=await api('/notifications');if(DB.me?.id!==uid)return;
+  const items=notifications.filter(n=>!window.MagemindIntegrationHealth.isCartpandaOrderReviewNotification(n));
   const scope=uid+':'+state.workspace,warmed=notificationScope===scope;
   if(!warmed){notificationScope=scope;notificationIds.clear();}
   const fresh=items.filter(n=>!notificationIds.has(n.id));if(warmed&&fresh.length)markPending();for(const n of items)notificationIds.add(n.id);

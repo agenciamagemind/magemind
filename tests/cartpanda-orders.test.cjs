@@ -3,6 +3,7 @@ const test = require('node:test');
 
 const webhooks = import('../supabase/functions/_shared/tracking/webhooks.mjs');
 const orders = import('../supabase/functions/_shared/tracking/cartpanda-orders.mjs');
+const health = import('../supabase/functions/_shared/tracking/integration-health.mjs');
 const cartpandaOrder = (fields = {}) => ({
   id: 4001, currency: 'BRL', total_price: '745,80', unformatted_total_price: 74580,
   test: 0, is_cartx_test: 1, payment_status: 3, payment_type: 'cc', no_of_installments: 12,
@@ -88,7 +89,28 @@ test('a paid Cartpanda webhook with incomplete payment evidence requests API con
   assert.equal(cartpandaWebhookNeedsConfirmation({ test: 1, ...incompleteDelivery }), false);
   assert.equal(cartpandaWebhookNeedsConfirmation({ order: { ...apiOrder, test: 1, payment: undefined } }), false);
   assert.equal(cartpandaWebhookNeedsConfirmation({ order: { ...apiOrder, shop: { cartxpayments_mode: 'sandbox' }, payment: undefined } }), false);
-  assert.equal(cartpandaWebhookNeedsConfirmation({ order: { ...apiOrder, id: '', payment: undefined } }), false);
+  assert.equal(cartpandaWebhookNeedsConfirmation({ order: { ...apiOrder, id: '', payment: undefined } }), true);
+});
+
+test('Cartpanda requests a trusted order scan when a webhook cannot identify the order', async () => {
+  const { normalizeWebhook } = await webhooks;
+  const { queueCartpandaConfirmation } = await orders;
+  const calls = [];
+  const db = { async rpc(name, args) { calls.push({ name, args }); return { data: 'queued' }; } };
+  const payload = { order: { payment_status: 3, utm: { utm_source: 'facebook' } } };
+  await assert.rejects(normalizeWebhook('cartpanda', payload, context));
+  assert.equal(await queueCartpandaConfirmation(db, { id: 'integration', connection_generation: 'generation' }, payload), 'queued');
+  assert.deepEqual(calls, [{ name: 'tracking_request_cartpanda_sync', args: { i: 'integration', g: 'generation' } }]);
+});
+
+test('Cartpanda suppresses only legacy order review notifications', async () => {
+  const { isCartpandaOrderReviewNotification } = await health;
+  const review = { category: 'failure', integration_provider: 'cartpanda', incident_error_code: 'payload_incomplete' };
+  assert.equal(isCartpandaOrderReviewNotification(review), true);
+  assert.equal(isCartpandaOrderReviewNotification({ ...review, integration_error_code: 'provider_http_401' }), true);
+  assert.equal(isCartpandaOrderReviewNotification({ ...review, incident_error_code: 'provider_http_401', integration_error_code: 'payload_incomplete' }), false);
+  assert.equal(isCartpandaOrderReviewNotification({ ...review, integration_provider: 'kiwify' }), false);
+  assert.equal(isCartpandaOrderReviewNotification({ ...review, category: 'sale' }), false);
 });
 
 test('Cartpanda can confirm a webhook before the periodic scan while respecting provider retries', async () => {

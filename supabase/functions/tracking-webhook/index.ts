@@ -2,19 +2,8 @@ import {service,checkDatabase,guard,json,body,credential,sha256,allowReads} from
 import {checkoutAdapters} from '../_shared/tracking/adapters.mjs';
 import {normalizeCustom,normalizeHotmart,normalizeKiwify,bridgeClick,constantEqual} from '../_shared/tracking/contracts.mjs';
 import {checkoutProviders} from '../_shared/tracking/connectors.mjs';
-import {normalizeWebhook,verifyWebhook,canonicalJSON,cartpandaWebhookNeedsConfirmation,cartpandaWebhookAttribution} from '../_shared/tracking/webhooks.mjs';
-async function queueCartpandaConfirmation(db:any,integration:any,payload:any){
- allowReads();
- const i=integration.id,g=integration.connection_generation;
- const {orderId,tracking}=cartpandaWebhookAttribution(payload);
- if(Object.keys(tracking).length){
-  const signal=await db.rpc('tracking_save_checkout_signal',{i,g,external_id:orderId,t:bridgeClick(tracking)});
-  if(signal.error)throw signal.error;
- }
- const pending=await db.rpc('tracking_request_cartpanda_sync',{i,g});
- if(pending.error)throw pending.error;
- return pending.data;
-}
+import {normalizeWebhook,verifyWebhook,canonicalJSON,cartpandaWebhookNeedsConfirmation} from '../_shared/tracking/webhooks.mjs';
+import {queueCartpandaConfirmation} from '../_shared/tracking/cartpanda-orders.mjs';
 Deno.serve(async(req)=>{
  let source:{db:any,id:string,provider:string}|undefined;
  let persisting=false;
@@ -58,6 +47,7 @@ Deno.serve(async(req)=>{
     source={db,id,provider};
     const confirmCartpanda=async()=>{
      persisting=true;
+     allowReads();
      const status=await queueCartpandaConfirmation(db,row.integration,payload);
      if(status==='orders_access_required'){
       persisting=false;
@@ -76,7 +66,7 @@ Deno.serve(async(req)=>{
     try{event=await normalizeWebhook(provider,payload,{...secrets,receivedAt:clock.data});}
     catch(error){
      if(error?.message!=='Synthetic events are unavailable'){
-      if(provider==='cartpanda'&&/^[1-9][0-9]{0,19}$/.test(cartpandaWebhookAttribution(payload).orderId))return await confirmCartpanda();
+      if(provider==='cartpanda')return await confirmCartpanda();
       throw error;
      }
      console.info('tracking-webhook ignored test event:',provider,id);

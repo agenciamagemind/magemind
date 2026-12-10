@@ -1,6 +1,25 @@
 import { cartpandaCredentials } from './cartpanda-catalog.mjs';
-import { reconciliationIdentity } from './contracts.mjs';
-import { isSyntheticWebhook, normalizeCartpanda } from './webhooks.mjs';
+import { bridgeClick, reconciliationIdentity } from './contracts.mjs';
+import { cartpandaWebhookAttribution, isSyntheticWebhook, normalizeCartpanda } from './webhooks.mjs';
+
+export async function queueCartpandaConfirmation(db, integration, payload) {
+  const i = integration.id, g = integration.connection_generation;
+  try {
+    const signal = cartpandaWebhookAttribution(payload);
+    if (signal && Object.keys(signal.tracking).length) {
+      const saved = await db.rpc('tracking_save_checkout_signal', {
+        i, g, external_id: signal.orderId, t: bridgeClick(signal.tracking)
+      });
+      if (saved.error) throw saved.error;
+    }
+  } catch {
+    // Attribution is optional. The orders API can still confirm the payment.
+    console.warn('tracking-webhook Cartpanda attribution unavailable:', i);
+  }
+  const pending = await db.rpc('tracking_request_cartpanda_sync', { i, g });
+  if (pending.error) throw pending.error;
+  return pending.data;
+}
 
 export function cartpandaSyncDue(integration, date) {
   const retryAfter = Date.parse(integration.retry_after_at);

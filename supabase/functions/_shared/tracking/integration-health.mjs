@@ -24,3 +24,9 @@ export function integrationNotification(notification={}){
  const health=integrationHealth({connected:true,provider,error_code:code||'unknown'});
  return {title:'Integração requer atenção',body:prefix+': '+health.reason+' '+health.action};
 }
+
+export function isCartpandaOrderReviewNotification(notification){
+ const provider=notification.integration_provider||notification.order_snapshot?.provider;
+ const code=notification.incident_error_code||notification.order_snapshot?.error_code;
+ return notification.category==='failure'&&provider==='cartpanda'&&code==='payload_incomplete';
+}
