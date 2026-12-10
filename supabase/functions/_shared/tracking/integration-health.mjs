@@ -2,6 +2,11 @@
 export function integrationHealth(integration={}){
  const code=String(integration.error_code||''),provider=String(integration.provider||'');
  if(!integration.connected)return {kind:'disconnected',label:'Desconectado',reason:'A conexão está desativada.',action:'Reconecte quando quiser retomar as atualizações.'};
+ if(provider==='cartpanda'){
+  if(integration.cartpanda_sync_requested_at&&!(Date.parse(integration.retry_after_at)>Date.now()))return {kind:'queued',label:'Sincronizando pedidos',reason:'',action:''};
+  if(code==='payload_incomplete')return {kind:'temporary',label:'Pedidos em verificação',reason:'A Magemind recebeu dados incompletos de um ou mais pedidos.',action:'A integração segue conectada. A Magemind consulta a Cartpanda novamente e você também pode sincronizar os pedidos por aqui.'};
+  if(code==='cartpanda_orders_access_required')return {kind:'error',label:'Leitura de pedidos pendente',reason:'A consulta de pedidos pela API da Cartpanda não está autorizada.',action:'Confira as credenciais da loja em Produtos. O recebimento pelo webhook continua ativo.'};
+ }
  if(!code||code==='sync_requested')return {kind:code?'queued':'healthy',label:code?'Sincronizando':'Conectado',reason:'',action:''};
  if(code==='meta_confirmation_required')return {kind:'authorization',label:'Confirmação na Meta',reason:'A Meta bloqueou temporariamente o acesso à API.',action:'Conclua a confirmação da conta na Meta e sincronize novamente.'};
  if(code==='token_revoked')return {kind:'authorization',label:'Acesso precisa ser renovado',reason:'A autorização expirou ou foi revogada.',action:provider==='meta'?'Abra Conexões e selecione Renovar acesso.':'Reconecte a conta em Integrações.'};
@@ -13,7 +18,7 @@ export function integrationHealth(integration={}){
 export function integrationNotification(notification={}){
  const provider=notification.integration_provider||notification.provider||notification.order_snapshot?.provider||'';
  const name=notification.integration_name||notification.name||notification.order_snapshot?.integration_name||'';
- const prefix=({meta:'Meta Ads',google:'Google Ads',tiktok:'TikTok Ads',kiwify:'Kiwify',hotmart:'Hotmart'}[provider]||'Integração')+(name?' · '+name:'');
+ const prefix=({meta:'Meta Ads',google:'Google Ads',tiktok:'TikTok Ads',kiwify:'Kiwify',hotmart:'Hotmart',cartpanda:'Cartpanda'}[provider]||'Integração')+(name?' · '+name:'');
  if(notification.failure_resolved)return {title:'Conexão restabelecida',body:prefix+': a sincronização voltou a funcionar.'};
  const code=notification.integration_error_code&&notification.integration_error_code!=='sync_requested'?notification.integration_error_code:notification.incident_error_code||notification.order_snapshot?.error_code;
  const health=integrationHealth({connected:true,provider,error_code:code||'unknown'});

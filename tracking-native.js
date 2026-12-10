@@ -647,14 +647,15 @@
   const p=i.provider,checkout=checkoutProviders.includes(p);
   const health=window.MagemindIntegrationHealth.integrationHealth(i);
   const problem=!['healthy','queued','disconnected'].includes(health.kind);
-  const status=problem?health.label:!i.connected?'Desconectado':i.error_code==='sync_requested'?'Sincronizando':checkout&&!i.last_received_at?'Aguardando pedidos':'Conectado';
+  const status=problem||health.kind==='queued'?health.label:!i.connected?'Desconectado':checkout&&!i.last_received_at?'Aguardando pedidos':'Conectado';
   const attrs='data-id="'+esc(i.id)+'"';
   const reconnect='data-provider="'+esc(p)+'"';
   const access=checkout?button('Ver webhook','webhook-details',attrs):p==='custom'?button('Credencial da API','token',attrs):button('Sincronizar','sync',attrs);
+  const syncOrders=p==='cartpanda'?button(health.kind==='queued'?'Sincronizando…':'Sincronizar pedidos','checkout-sync',attrs+(health.kind==='queued'?' disabled':'')):'';
   return '<div class="list-row"><span>'+esc(i.name||brand.name(p))+'<small><br>'+esc(checkout?'Último pedido recebido: ':'Última atualização: ')+
    dt(i.last_received_at||i.last_sync_at)+'</small></span>'+pill(status)+'</div>'+
    (problem?'<div class="mt-integration-diagnostic" role="status"><strong>'+esc(health.reason)+'</strong><p>'+esc(health.action)+'</p></div>':'')+
-   '<div class="actions">'+(i.connected?access+(health.kind==='authorization'?button('Renovar acesso','connect',reconnect):'')+
+   '<div class="actions">'+(i.connected?syncOrders+access+(health.kind==='authorization'?button('Renovar acesso','connect',reconnect):'')+
     button('Desconectar','disconnect',attrs):button('Reconectar','connect',reconnect))+'</div>';
  }
  async function checkoutConnection(provider){
@@ -664,6 +665,21 @@
   if(state.workspace!==w||state.tab!=='integrations')return;
   if(!rows.length)throw Error('A conexão deste checkout não está disponível.');
   modal(brand.name(provider),'<div class="mt-connections-panel mt-checkout-detail">'+rows.map(integrationRecord).join('')+'</div>');
+ }
+ async function watchCheckoutSync(id,scope,initiatingUser){
+  const active=()=>user===initiatingUser&&state.workspace===scope&&state.tab==='integrations'&&!$('tracking-module').hidden;
+  const deadline=Date.now()+240000;
+  while(active()&&Date.now()<deadline){
+   await new Promise(resolve=>setTimeout(resolve,5000));
+   if(!active())return;
+   let current;
+   try{current=(await api('/integrations')).find(i=>i.id===id);}catch{return;}
+   if(!active())return;
+   if(current&&window.MagemindIntegrationHealth.integrationHealth(current).kind==='queued')continue;
+   await render();
+   if(active()&&$('tracking-dialog').open&&$('dialog-content').querySelector('.mt-checkout-detail [data-action="checkout-sync"]'))await checkoutConnection('cartpanda');
+   return;
+  }
  }
  async function integrations(){
   const data=await api('/integrations');
@@ -1004,6 +1020,18 @@
   if(name==='cost-form')return costForm();
   if(name==='token'){const r=await api('/integration/token',{id:el.dataset.id});modal('Credencial privada da API','<p>'+esc(r.notice)+'</p><textarea readonly aria-label="Token privado da API">'+esc(r.token)+'</textarea><p class="small">Endpoint: POST '+esc(pilot?cfg.supabaseUrl+'/functions/v1/tracking-webhook?provider=custom':location.origin+cfg.apiBase+'/orders')+' · Authorization: Bearer TOKEN</p>');return;}
   if(name==='sync'||name==='revoke'){await api('/integration/sync',{id:el.dataset.id,fail:name==='revoke'});toast('Integração atualizada.');return render();}
+  if(name==='checkout-sync'){
+   const scope=state.workspace,initiatingUser=user,detailOpen=!!el.closest('.mt-checkout-detail');
+   const result=await api('/integration/sync',{id:el.dataset.id});
+   if(user!==initiatingUser||state.workspace!==scope||state.tab!=='integrations')return;
+   if(result?.status==='orders_access_required')throw Error('Autorize a leitura da loja Cartpanda em Produtos para sincronizar os pedidos.');
+   if(result?.status==='rate_limit'){toast('A Cartpanda limitou as consultas por alguns instantes. A sincronização será retomada automaticamente.');return;}
+   toast('Sincronização solicitada. A Magemind vai buscar pedidos na Cartpanda.');
+   await render();
+   if(detailOpen&&$('tracking-dialog').open&&$('dialog-content').querySelector('.mt-checkout-detail')&&state.workspace===scope&&state.tab==='integrations')await checkoutConnection('cartpanda');
+   if(result?.status==='queued')void watchCheckoutSync(el.dataset.id,scope,initiatingUser).catch(()=>{});
+   return;
+  }
   if(name==='disconnect'){await api('/integration/disconnect',{id:el.dataset.id});toast('Credencial revogada; histórico preservado.');if(el.closest('.mt-checkout-detail'))$('tracking-dialog').close();return render();}
   if(name==='retry'){await api('/retry',{id:el.dataset.id});toast('Reenvio auditado colocado na fila.');return render();}
   if(name==='export'){

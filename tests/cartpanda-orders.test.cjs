@@ -97,10 +97,35 @@ test('Cartpanda can confirm a webhook before the periodic scan while respecting 
   const nextWorkerTick = new Date('2026-11-25T17:07:00Z');
   assert.equal(cartpandaSyncDue(integration, nextWorkerTick), false);
   assert.equal(cartpandaSyncDue({ ...integration, error_code: 'sync_requested' }, nextWorkerTick), true);
+  assert.equal(cartpandaSyncDue({ ...integration, cartpanda_sync_requested_at: '2026-11-25T17:06:10Z' }, nextWorkerTick), true);
+  assert.equal(cartpandaSyncDue({ ...integration, cartpanda_sync_requested_at: '2026-11-25T17:06:10Z', retry_after_at: '2026-11-25T17:08:00Z' }, nextWorkerTick), false);
   assert.equal(cartpandaSyncDue(integration, new Date('2026-11-25T17:13:00Z')), true);
   assert.equal(cartpandaSyncDue({ ...integration, sync_cursor: { cartpanda_orders: { page: 2 } } }, nextWorkerTick), true);
   assert.equal(cartpandaSyncDue({ ...integration, error_code: 'sync_requested', retry_after_at: '2026-11-25T17:08:00Z' }, nextWorkerTick), false);
   assert.equal(cartpandaSyncDue({ ...integration, error_code: 'rate_limit', retry_after_at: '2026-11-25T17:06:59Z' }, nextWorkerTick), true);
+});
+
+test('Cartpanda keeps a verified gateway approval newer than the order update', async () => {
+  const {cartpandaOrderSnapshot}=await orders;
+  const order=cartpandaOrder({updated_at:'2026-10-02 03:07:10'});
+  const event=await cartpandaOrderSnapshot(order,context);
+  assert.equal(event.status,'paid');
+  assert.equal(event.approved_at,'2026-10-02T06:07:33.000Z');
+  assert.equal(event.occurred_at,event.approved_at);
+  assert.equal(event.money_components.timestamp_source,'payment_approval');
+  assert.deepEqual(await cartpandaOrderSnapshot(order,{...context,receivedAt:'2026-10-04T06:08:00Z'}),event);
+});
+
+test('only the verified snapshot can recover an approval dated before the order', async () => {
+  const {cartpandaOrderSnapshot}=await orders;
+  const {normalizeWebhook}=await webhooks;
+  const order=cartpandaOrder({paid_at:'2026-10-02 03:04:00'});
+  await assert.rejects(normalizeWebhook('cartpanda',{order},context),/Invalid approval time/);
+  const event=await cartpandaOrderSnapshot(order,context);
+  assert.equal(event.approved_at,'2026-10-02T06:07:48.000Z');
+  assert.equal(event.money_components.provider_approved_at,'2026-10-02T06:04:00.000Z');
+  assert.equal(event.money_components.timestamp_source,'provider_update_invalid_approval');
+  assert.equal(await cartpandaOrderSnapshot({...order,test:1},context),null);
 });
 
 test('Cartpanda recovery reads the requested page from the documented orders endpoint', async () => {

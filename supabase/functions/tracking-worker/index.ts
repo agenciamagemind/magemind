@@ -7,6 +7,7 @@ import {fetchAdExchangeRates} from '../_shared/tracking/ad-exchange-rates.mjs';
 import {cartpandaOrders,cartpandaOrderSnapshot,cartpandaSyncDue} from '../_shared/tracking/cartpanda-orders.mjs';
 import {MetaInputError,metaCopyProgress,advanceMetaCopy} from '../_shared/tracking/meta-management.mjs';
 const rpc=async(db:any,name:string,args:any={})=>{const {data,error}=await db.rpc(name,args);if(error)throw error;return data;};
+const cartpandaSnapshotIssues=new Set(['Invalid approval time','Invalid chronology','Invalid provider timestamp','Invalid provider local timestamp','Invalid decimal precision','Unsupported currency','Cartpanda line items required','Invalid item','Invalid items','Invalid Cartpanda item quantities','Partial refund requires cumulative refund amount','Cartpanda order update time required','Inconsistent money','Invalid money: gross_amount_minor']);
 async function finishMetaCopies(db:any,integration:any,date:Date){
  const i=integration.id,g=integration.connection_generation;
  const pending=await rpc(db,'tracking_meta_pending',{i,g});
@@ -75,13 +76,15 @@ async function reconcileCartpanda(db:any, integration:any, secrets:any, date:Dat
   .eq('integration_id',integration.id).eq('workspace_id',integration.workspace_id).maybeSingle();
  if(error)throw error;
  if(!catalog?.cipher){
-  if(integration.error_code==='sync_requested')await rpc(db,'tracking_internal_status',{i:integration.id,p_code:'payload_incomplete'});
+  if(integration.error_code==='sync_requested')await rpc(db,'tracking_internal_status',{i:integration.id,p_code:'cartpanda_orders_access_required'});
   return;
  }
 
  const day=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'});
  const since=Number.isFinite(previous)?Math.max(+date-89*86400000,previous-2*86400000):+date-7*86400000;
- const window=cursor||{from:day.format(since),to:day.format(+date+86400000),page:1,offset:0,hadInvalidOrder:false};
+ const window=cursor?{...cursor,startedAt:cursor.startedAt||date.toISOString()}:{
+  from:day.format(since),to:day.format(+date+86400000),page:1,offset:0,hadInvalidOrder:false,startedAt:date.toISOString()
+ };
  const {rows,hasNextPage}=await cartpandaOrders(await decrypt(catalog.cipher),window);
  const batch=rows.slice(window.offset,window.offset+20);
  const idList=batch.map(order=>String(order?.id??'')).filter(id=>/^[1-9][0-9]*$/.test(id));
@@ -97,9 +100,10 @@ async function reconcileCartpanda(db:any, integration:any, secrets:any, date:Dat
  for(const order of batch){
   let event;
   try{event=await cartpandaOrderSnapshot(order,{manual_fees:secrets.manual_fees===true});}
-  catch{
+  catch(error){
    hadInvalidOrder=true;
-   console.warn('tracking-cartpanda: order snapshot rejected',integration.id);
+   const reason=error instanceof Error&&cartpandaSnapshotIssues.has(error.message)?error.message:'invalid_order';
+   console.warn('tracking-cartpanda: order snapshot rejected',integration.id,reason,/^\d{1,20}$/.test(String(order?.id))?String(order.id):'missing_id');
    continue;
   }
   if(!event)continue;
@@ -116,21 +120,11 @@ async function reconcileCartpanda(db:any, integration:any, secrets:any, date:Dat
  const next=nextOffset<rows.length?{...window,offset:nextOffset,hadInvalidOrder}:
   hasNextPage?{...window,page:window.page+1,offset:0,hadInvalidOrder}:null;
  const {cartpanda_orders:_,...otherCursor}=integration.sync_cursor||{};
- let save=db.from('tracking_integrations').update({
-  sync_cursor:next?{...otherCursor,cartpanda_orders:next}:otherCursor,
-  ...(next?{}:{last_sync_at:date.toISOString()}),error_count:0,retry_after_at:null
- }).eq('id',integration.id).eq('connected',true).eq('connection_generation',integration.connection_generation)
-  .eq('sync_cursor',JSON.stringify(integration.sync_cursor||{}));
- save=integration.last_sync_at?save.eq('last_sync_at',integration.last_sync_at):save.is('last_sync_at',null);
- const {data:saved,error:saveError}=await save.select('id').maybeSingle();
- if(saveError)throw saveError;
- if(!saved||next)return;
- if(hadInvalidOrder)await rpc(db,'tracking_internal_status',{i:integration.id,p_code:'payload_incomplete'});
- else if(/^(?:provider_http_\d+|sync_failed|rate_limit|sync_requested|payload_incomplete)$/.test(integration.error_code||'')){
-  const {error}=await db.from('tracking_integrations').update({error_code:null}).eq('id',integration.id)
-   .eq('connection_generation',integration.connection_generation).eq('error_code',integration.error_code);
-  if(error)throw error;
- }
+ await rpc(db,'tracking_commit_cartpanda_scan',{
+  i:integration.id,g:integration.connection_generation,previous_sync:integration.last_sync_at,
+  previous_cursor:integration.sync_cursor||{},next_cursor:next?{...otherCursor,cartpanda_orders:next}:otherCursor,
+  finished:!next,started_at:window.startedAt,invalid_order:hadInvalidOrder===true
+ });
 }
 Deno.serve(async(req)=>{
  try{
@@ -245,7 +239,8 @@ Deno.serve(async(req)=>{
       await rpc(db,'tracking_internal_status',{i:i.id,p_code:null});
      }
     }catch(error){
-     const code=error.providerCode===200&&/API access blocked/i.test(error.providerDetail||'')?'meta_confirmation_required':['token_revoked','rate_limit'].includes(error.message)?error.message:/^provider_http_\d+$/.test(error.message)?error.message+(error.providerCode?'_'+error.providerCode:''):'sync_failed';
+     const code=i.provider==='cartpanda'&&/^provider_http_(401|403)$/.test(error.message)?'cartpanda_orders_access_required':
+      error.providerCode===200&&/API access blocked/i.test(error.providerDetail||'')?'meta_confirmation_required':['token_revoked','rate_limit'].includes(error.message)?error.message:/^provider_http_\d+$/.test(error.message)?error.message+(error.providerCode?'_'+error.providerCode:''):'sync_failed';
      console.error('tracking-sync:',i.provider,code,error.providerDetail||error.code||'');
      await rpc(db,'tracking_internal_status',{i:i.id,p_code:code});
      const delay=Math.max(error.retryAfter||60,Math.min(code==='meta_confirmation_required'?300:3600,2**Math.min(8,i.error_count||0)*30))+Math.floor(Math.random()*5);

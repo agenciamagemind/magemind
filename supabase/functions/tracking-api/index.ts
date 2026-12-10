@@ -402,6 +402,12 @@ Deno.serve(async(req)=>{
    if(!integration.connected)throw new Error('Reconecte a plataforma para sincronizar.');
    if(integration.provider==='meta'&&authorizationCodes.has(integration.error_code))throw new MetaError(/^provider_http/.test(integration.error_code)?'meta_read_denied':integration.error_code);
    if(isRateLimited(integration))return json(req,{status:'rate_limit'});
+   if(integration.provider==='cartpanda'){
+    const status=await rpc(db,'tracking_request_cartpanda_sync',{i:integration.id,g:integration.connection_generation});
+    if(status==='orders_access_required')return json(req,{status});
+    if(status!=='queued')throw new Error('Atualize a lista de integrações e tente novamente.');
+    return json(req,{status});
+   }
    const saved=await db.from('tracking_integrations').update({error_code:'sync_requested',retry_after_at:null})
     .eq('id',integration.id).eq('connected',true).eq('connection_generation',integration.connection_generation);
    if(saved.error)throw saved.error;

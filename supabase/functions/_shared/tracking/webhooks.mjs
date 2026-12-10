@@ -141,6 +141,16 @@ export function normalizeCartpanda(payload,c){
  if(!Array.isArray(p.line_items)||!p.line_items.length)throw new Error('Cartpanda line items required');
  const paymentApproved = status === 'paid' && confirmedCartpandaAppmaxPayment(p) ? p.payment.updated_at : null;
  const times=chronology(p,c,p.created_at,p.paid_at||p.approved_at||paymentApproved||(['paid','refunded','chargeback'].includes(status)?p.processed_at:null),p.updated_at,status);
+ if(times.approved_at&&Date.parse(times.approved_at)>Date.parse(times.occurred_at)){
+  // The gateway can confirm the payment after Cartpanda writes the order row.
+  times.occurred_at=times.approved_at;
+  times.money_components.timestamp_source='payment_approval';
+ }
+ if(c.authoritative&&status==='paid'&&Date.parse(times.approved_at)<Date.parse(times.created_at)&&Date.parse(times.occurred_at)>=Date.parse(times.created_at)){
+  times.money_components.provider_approved_at=times.approved_at;
+  times.money_components.timestamp_source='provider_update_invalid_approval';
+  times.approved_at=times.occurred_at;
+ }
  const weights=p.line_items.map(i=>{try{return decimal(i.price,cur)*Number(i.quantity);}catch{return 0;}}),total=weights.reduce((n,v)=>n+v,0),fallback=total===0,denominator=fallback?p.line_items.reduce((n,i)=>n+Number(i.quantity),0):total;
  if(denominator<=0)throw new Error('Invalid Cartpanda item quantities');
  let remaining=gross;

@@ -3,6 +3,18 @@ import {checkoutAdapters} from '../_shared/tracking/adapters.mjs';
 import {normalizeCustom,normalizeHotmart,normalizeKiwify,bridgeClick,constantEqual} from '../_shared/tracking/contracts.mjs';
 import {checkoutProviders} from '../_shared/tracking/connectors.mjs';
 import {normalizeWebhook,verifyWebhook,canonicalJSON,cartpandaWebhookNeedsConfirmation,cartpandaWebhookAttribution} from '../_shared/tracking/webhooks.mjs';
+async function queueCartpandaConfirmation(db:any,integration:any,payload:any){
+ allowReads();
+ const i=integration.id,g=integration.connection_generation;
+ const {orderId,tracking}=cartpandaWebhookAttribution(payload);
+ if(Object.keys(tracking).length){
+  const signal=await db.rpc('tracking_save_checkout_signal',{i,g,external_id:orderId,t:bridgeClick(tracking)});
+  if(signal.error)throw signal.error;
+ }
+ const pending=await db.rpc('tracking_request_cartpanda_sync',{i,g});
+ if(pending.error)throw pending.error;
+ return pending.data;
+}
 Deno.serve(async(req)=>{
  let source:{db:any,id:string,provider:string}|undefined;
  let persisting=false;
@@ -44,31 +56,29 @@ Deno.serve(async(req)=>{
      await db.from('tracking_integrations').update({sync_cursor:{webhook_verification:report}}).eq('id',id);return json(req,report,200);
     }
     source={db,id,provider};
-    if(provider==='cartpanda'&&cartpandaWebhookNeedsConfirmation(payload)){
-     allowReads();
+    const confirmCartpanda=async()=>{
      persisting=true;
-     const integration=row.integration;
-     const {data:catalog,error:catalogError}=await db.from('tracking_catalog_snapshots')
-      .select('integration_id').eq('workspace_id',integration.workspace_id).eq('integration_id',id).maybeSingle();
-     if(catalogError)throw catalogError;
-     if(!catalog){persisting=false;throw new Error('Cartpanda order API credentials required');}
-     const {orderId,tracking}=cartpandaWebhookAttribution(payload);
-     if(Object.keys(tracking).length){
-      const signal=await db.rpc('tracking_save_checkout_signal',{i:id,g:integration.connection_generation,external_id:orderId,t:bridgeClick(tracking)});
-      if(signal.error)throw signal.error;
+     const status=await queueCartpandaConfirmation(db,row.integration,payload);
+     if(status==='orders_access_required'){
+      persisting=false;
+      const missing=await db.rpc('tracking_internal_status',{i:id,p_code:'cartpanda_orders_access_required'});
+      if(missing.error)throw missing.error;
+      return json(req,{error:'Cartpanda order API credentials required'},422);
      }
-     const {data:scheduled,error:scheduleError}=await db.from('tracking_integrations').update({error_code:'sync_requested'})
-      .eq('id',id).eq('connected',true).eq('connection_generation',integration.connection_generation).select('id').maybeSingle();
-     if(scheduleError||!scheduled)throw scheduleError||new Error('Cartpanda connection changed');
+     if(status!=='queued')throw new Error('Cartpanda connection changed');
      console.info('tracking-webhook queued Cartpanda payment confirmation:',id);
      return json(req,{accepted:true,processing:'confirmation_queued'},202);
-    }
+    };
+    if(provider==='cartpanda'&&cartpandaWebhookNeedsConfirmation(payload))return await confirmCartpanda();
     persisting=true;
     const hash=await sha256(canonicalJSON(payload)),clock=await db.rpc('tracking_webhook_clock',{i:id,h:hash});if(clock.error)throw clock.error;
     persisting=false;
     try{event=await normalizeWebhook(provider,payload,{...secrets,receivedAt:clock.data});}
     catch(error){
-     if(error?.message!=='Synthetic events are unavailable')throw error;
+     if(error?.message!=='Synthetic events are unavailable'){
+      if(provider==='cartpanda'&&/^[1-9][0-9]{0,19}$/.test(cartpandaWebhookAttribution(payload).orderId))return await confirmCartpanda();
+      throw error;
+     }
      console.info('tracking-webhook ignored test event:',provider,id);
      return json(req,{accepted:true,processing:'ignored_test'},200);
     }
@@ -104,7 +114,7 @@ Deno.serve(async(req)=>{
   const process=async()=>{for(const r of receipts){const result=await db.rpc('tracking_process_receipt',{r});if(result.error)console.error('tracking-webhook processing queued:',result.error.code||'retry');}};
   const background=(globalThis as any).EdgeRuntime;
   if(background?.waitUntil)background.waitUntil(process().catch(()=>console.error('tracking-webhook processing queued')));else await process();
-  await db.from('tracking_integrations').update({error_code:null}).eq('id',id).in('error_code',['payload_incomplete','sync_failed']);
+  if(provider!=='cartpanda')await db.from('tracking_integrations').update({error_code:null}).eq('id',id).in('error_code',['payload_incomplete','sync_failed']);
   return json(req,{receipt_id:receipts[0],...(receipts.length>1?{receipt_ids:receipts}:{}),processing:'queued'},202);
  }catch(error){
   const code=persisting?'sync_failed':'payload_incomplete';

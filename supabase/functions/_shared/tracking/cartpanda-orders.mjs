@@ -5,7 +5,7 @@ import { isSyntheticWebhook, normalizeCartpanda } from './webhooks.mjs';
 export function cartpandaSyncDue(integration, date) {
   const retryAfter = Date.parse(integration.retry_after_at);
   if (Number.isFinite(retryAfter)) return +date >= retryAfter;
-  if (integration.error_code === 'sync_requested' || integration.sync_cursor?.cartpanda_orders) return true;
+  if (integration.cartpanda_sync_requested_at || integration.error_code === 'sync_requested' || integration.sync_cursor?.cartpanda_orders) return true;
   const previous = Date.parse(integration.last_sync_at);
   return !Number.isFinite(previous) || +date - previous >= (integration.sync_interval_seconds ?? 600) * 1000;
 }
@@ -32,6 +32,6 @@ export async function cartpandaOrderSnapshot(order, context) {
   if (isSyntheticWebhook('cartpanda', order)) return null;
   // The provider's update time is stable across scans and lets the ledger ignore stale events.
   if (!order.updated_at) throw new Error('Cartpanda order update time required');
-  const event = normalizeCartpanda(order, { ...context, eventId: 'cartpanda-order-snapshot' });
+  const event = normalizeCartpanda(order, { ...context, authoritative: true, eventId: 'cartpanda-order-snapshot' });
   return reconciliationIdentity(event);
 }
