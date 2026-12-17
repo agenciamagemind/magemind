@@ -65,6 +65,9 @@ export function validateOrder(e) {
  safe.items=e.items.map(i=>({external_product_id:i.external_product_id,name:i.name,quantity:i.quantity,amount_minor:i.amount_minor}));
  if(safe.money_components)safe.money_components=Object.fromEntries(['recipient_native_minor','recipient_currency','recipient_scale','fee_native_minor','fee_currency','net_includes_gateway','timestamp_source','provider_approved_at','provider_updated_at','timestamp_reason','item_amounts_allocated','manual_fees'].filter(k=>['string','number','boolean'].includes(typeof safe.money_components[k])).map(k=>[k,safe.money_components[k]]));
  const method=paymentMethod(e.payment_method);
+ if(e.status==='pending'&&method==='CREDIT_CARD'&&e.money_components?.payment_review===true){
+  safe.money_components={...safe.money_components,payment_review:true};
+ }
  const installments=e.installments??e.money_components?.installments;
  if(method){
   safe.payment_method=method;

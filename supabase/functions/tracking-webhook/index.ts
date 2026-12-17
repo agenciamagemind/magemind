@@ -1,9 +1,26 @@
-import {service,checkDatabase,guard,json,body,credential,sha256,allowReads} from '../_shared/tracking-runtime.ts';
+import {service,checkDatabase,guard,json,body,credential,sha256,allowReads,decrypt} from '../_shared/tracking-runtime.ts';
 import {checkoutAdapters} from '../_shared/tracking/adapters.mjs';
 import {normalizeCustom,normalizeHotmart,normalizeKiwify,bridgeClick,constantEqual} from '../_shared/tracking/contracts.mjs';
 import {checkoutProviders} from '../_shared/tracking/connectors.mjs';
-import {normalizeWebhook,verifyWebhook,canonicalJSON,cartpandaWebhookNeedsConfirmation} from '../_shared/tracking/webhooks.mjs';
-import {queueCartpandaConfirmation} from '../_shared/tracking/cartpanda-orders.mjs';
+import {normalizeWebhook,verifyWebhook,canonicalJSON,cartpandaWebhookNeedsConfirmation,cartpandaWebhookOrderId} from '../_shared/tracking/webhooks.mjs';
+import {cartpandaOrderById,cartpandaOrderSnapshot,queueCartpandaConfirmation} from '../_shared/tracking/cartpanda-orders.mjs';
+
+async function confirmCartpandaOrder(db:any,integration:any,orderId:string,manualFees:boolean){
+ const {data,error}=await db.from('tracking_catalog_snapshots').select('cipher')
+  .eq('integration_id',integration.id).eq('workspace_id',integration.workspace_id).maybeSingle();
+ if(error||!data?.cipher)throw error||new Error('Cartpanda API credentials unavailable');
+ const order=await cartpandaOrderById(await decrypt(data.cipher),orderId);
+ const event=await cartpandaOrderSnapshot(order,{manual_fees:manualFees});
+ if(!event)return;
+ const receipt=await db.rpc('tracking_ingest_cartpanda_snapshot',{
+  i:integration.id,g:integration.connection_generation,e:event,h:event.reconciliation_hash,historical:false
+ });
+ if(receipt.error)throw receipt.error;
+ if(receipt.data){
+  const result=await db.rpc('tracking_process_receipt',{r:receipt.data});
+  if(result.error)throw result.error;
+ }
+}
 Deno.serve(async(req)=>{
  let source:{db:any,id:string,provider:string}|undefined;
  let persisting=false;
@@ -56,6 +73,15 @@ Deno.serve(async(req)=>{
       return json(req,{error:'Cartpanda order API credentials required'},422);
      }
      if(status!=='queued')throw new Error('Cartpanda connection changed');
+     const orderId=cartpandaWebhookOrderId(payload);
+     if(orderId){
+      const confirmation=confirmCartpandaOrder(db,row.integration,orderId,secrets.manual_fees===true).catch(()=>{
+       // The periodic review was saved first and can retry a transient failure.
+       console.info('tracking-webhook Cartpanda order confirmation deferred:',id);
+      });
+      const background=(globalThis as any).EdgeRuntime;
+      if(background?.waitUntil)background.waitUntil(confirmation);else await confirmation;
+     }
      console.info('tracking-webhook queued Cartpanda payment confirmation:',id);
      return json(req,{accepted:true,processing:'confirmation_queued'},202);
     };

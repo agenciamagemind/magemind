@@ -88,13 +88,13 @@ async function reconcileCartpanda(db:any, integration:any, secrets:any, date:Dat
  const {rows,hasNextPage}=await cartpandaOrders(await decrypt(catalog.cipher),window);
  const batch=rows.slice(window.offset,window.offset+20);
  const idList=batch.map(order=>String(order?.id??'')).filter(id=>/^[1-9][0-9]*$/.test(id));
- const existing=new Map<string,{at:number,status:string}>();
+ const existing=new Map<string,{at:number,status:string,paymentReview:boolean}>();
  if(idList.length){
-  const {data,error}=await db.from('tracking_orders').select('external_id,last_occurred_at,status')
+  const {data,error}=await db.from('tracking_orders').select('external_id,last_occurred_at,status,payment_review:money_components->payment_review')
    .eq('workspace_id',integration.workspace_id).eq('provider','cartpanda').eq('account_id',integration.account_id)
    .in('external_id',idList);
   if(error)throw error;
-  for(const order of data)existing.set(order.external_id,{at:Date.parse(order.last_occurred_at),status:order.status});
+  for(const order of data)existing.set(order.external_id,{at:Date.parse(order.last_occurred_at),status:order.status,paymentReview:order.payment_review===true});
  }
  let hadInvalidOrder=window.hadInvalidOrder;
  for(const order of batch){
@@ -110,9 +110,13 @@ async function reconcileCartpanda(db:any, integration:any, secrets:any, date:Dat
   const lastEvent=existing.get(event.order_id);
   const eventTime=Date.parse(event.occurred_at);
   const newAttribution=Boolean(Object.keys(event.tracking).length);
-  if(lastEvent&&(eventTime<lastEvent.at||(eventTime===lastEvent.at&&event.status===lastEvent.status))&&!newAttribution)continue;
+  const newReview=event.money_components?.payment_review===true&&!lastEvent?.paymentReview;
+  if(lastEvent&&(eventTime<lastEvent.at||(eventTime===lastEvent.at&&event.status===lastEvent.status))&&!newAttribution&&!newReview)continue;
   const liveRecovery=event.status==='paid'&&Number.isFinite(previous)&&Date.parse(event.approved_at)>=since;
-  const receipt=await rpc(db,'tracking_ingest',{i:integration.id,e:{...event,reconciliation_live:liveRecovery},h:event.reconciliation_hash,p_historical:true});
+  const receipt=await rpc(db,'tracking_ingest_cartpanda_snapshot',{
+   i:integration.id,g:integration.connection_generation,e:{...event,reconciliation_live:liveRecovery},h:event.reconciliation_hash,historical:true
+  });
+  if(!receipt)return;
   try{await rpc(db,'tracking_process_receipt',{r:receipt});}
   catch{console.warn('tracking-cartpanda: receipt queued for retry',integration.id);}
  }

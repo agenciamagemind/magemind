@@ -81,6 +81,8 @@
  }
  const button=(label,action,attrs='',primary=false)=>'<button type="button" class="'+(primary?'primary':'quiet')+'" data-action="'+action+'" '+attrs+'>'+label+'</button>';
  const pill=status=>'<span class="pill '+esc(status)+'">'+esc(statusLabel[status]||status)+'</span>';
+ const isPaymentReview=order=>order.status==='pending'&&order.money_components?.payment_review===true;
+ const orderPill=order=>isPaymentReview(order)?'<span class="pill pending mt-payment-review">Em análise antifraude</span>':pill(order.status);
  function modal(title,html){
   const dialog=$('tracking-dialog');
   $('dialog-title').textContent=title;
@@ -140,7 +142,7 @@
    const buyer=o.buyer_name||'Comprador não informado';
    return '<li><button type="button" class="mt-order-card" data-action="'+(admin?'admin-order':'order')+'"'+attrs+' aria-label="'+esc('Abrir pedido '+o.external_id+', '+buyer)+'">'+
     '<span class="mt-order-card-main"><strong>'+esc(buyer)+'</strong><small>'+esc(brand.name(o.provider))+' · #'+esc(o.external_id)+'</small></span>'+
-    '<span class="mt-order-card-value"><strong>'+esc(money(o.gross_minor,o.currency,o.amount_scale))+'</strong>'+pill(o.status)+'</span>'+
+    '<span class="mt-order-card-value"><strong>'+esc(money(o.gross_minor,o.currency,o.amount_scale))+'</strong>'+orderPill(o)+'</span>'+
     '<span class="mt-order-card-meta">'+esc([admin?o.client_name:null,o.payment_method?paymentLabel(o.payment_method):null,created,o.renewal?'Renovação':null].filter(Boolean).join(' · '))+'</span>'+
     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button></li>';
   }).join('')+'</ul>';
@@ -155,7 +157,7 @@
   workspaces=await api('/workspaces');if(!workspaces.some(w=>w.id===state.workspace))state.workspace=workspaces[0]?.id||null;
   if(!state.workspace){const created=await api('/workspaces',{name:'Minha operação',currency:'BRL',timezone:'America/Sao_Paulo'});state.workspace=created.id;workspaces=await api('/workspaces');}
   $('tracking-workspace-label').style.display='none';
-  window.MagemindTrackingBackend?.subscribe(state.workspace,()=>{if(user)markPending();});
+  window.MagemindTrackingBackend?.subscribe(state.workspace,()=>{if(user){markPending();refreshOrdersWhenIdle();}});
  }
  let sessionReady=null;
  async function ready(){
@@ -169,6 +171,15 @@
  function syncInputs(){state.currency='BRL';if(state.preset!=='custom')Object.assign(state,periods.range(state.preset,Date.now(),workspace()?.timezone||'America/Sao_Paulo'));for(const k of ['from','to','currency'])$('tracking-'+k).value=state[k];$('tracking-period-label').textContent=periods.presets.find(p=>p.id===state.preset)?.label||'Período personalizado';$('tracking-period-dates').textContent=state.from===state.to?dateLabel(state.from):dateLabel(state.from)+' — '+dateLabel(state.to);}
  let renderedScope='',pendingData=false,syncFingerprint='',dashboardQuoteRefreshAt=0;
  function markPending(){pendingData=true;const label=$('tracking-sync-status');if(label&&['overview','ads','orders'].includes(state.tab)){label.textContent='Novos dados disponíveis · clique em Atualizar';label.classList.remove('is-stale');}}
+ function ordersIdle(){
+  return !observer()&&state.tab==='orders'&&$('pg-orders').classList.contains('active')&&!document.hidden&&
+   !$('tracking-dialog').open&&!filterTimer&&!document.activeElement?.closest('input,select,textarea,button,[contenteditable=true],.mm-filter-popover');
+ }
+ function refreshOrdersWhenIdle(){
+  if(!pendingData||!ordersIdle())return false;
+  void render({quiet:true,orderUpdate:true});
+  return true;
+ }
  function restoreTrackingToolbar(){
   const toolbar=$('tracking-toolbar'),content=$('tracking-content'),refresh=$('tracking-refresh');
   if(refresh.parentElement!==toolbar)$('tracking-sync-status').before(refresh);
@@ -211,6 +222,7 @@
   const filters=el.querySelector('.mt-compact-filters');
   const expanded=filters?.classList.contains('app-filter-expanded');
   const active=document.activeElement;
+  const ordersScroll=el.querySelector('.mt-order-list .table-scroll')?.scrollLeft;
   const focus=el.contains(active)&&active.id&&(filters?.contains(active)||active.closest('.mt-platform-tools'))?{id:active.id,value:active.value,start:active.selectionStart,end:active.selectionEnd}:null;
   const toolbar=$('tracking-toolbar');
   if(el.contains(toolbar)||el.contains($('tracking-refresh'))){closePeriod();restoreTrackingToolbar();}
@@ -232,6 +244,8 @@
    }
   }
   for(const saved of scrolls){const node=el.querySelector('[data-platform="'+saved.platform+'"] .mt-ad-table-scroll');if(node){node.scrollLeft=saved.left;node.scrollTop=saved.top;}}
+  const ordersTable=el.querySelector('.mt-order-list .table-scroll');
+  if(ordersTable&&ordersScroll!=null)ordersTable.scrollLeft=ordersScroll;
  }
  async function render(options={}){
   if(state.tab==='overview'&&window.MagemindDashboard.isEditing())return;
@@ -262,14 +276,15 @@
    $('tracking-workspace-label').style.display='none';$('tracking-toolbar').removeAttribute('inert');$('tracking-toolbar').querySelector('.period-label').textContent='Acompanhamento das operações';
    const html=await window.MagemindTrackingAdmin.render({state,api,esc,money,dt,brand,button,select,table,pill,paginate,ads,ordersFilters,orderCards,detail,modal,render,goTo,setCatalog:rows=>{workspaces=rows;},catalog:()=>workspaces,selectOperation:op=>{state.workspace=op?.id||null;state.admin_workspace=op?.id||null;state.simulation_only=op?.simulation_only===true;state.search='';state.status='';state.provider='';state.page=1;}});
    if(version===requestVersion&&DB.me?.id===uid){replaceContent(el,html);pendingData=false;syncFingerprint='';syncStatus(version).catch(()=>{});}return;
-  }const status=options.campaignSearch&&setup?setup:await api('/onboarding');if(version!==requestVersion||DB.me?.id!==uid)return;setup=status;const html=await ({overview,orders,products:productList,ads,integrations,settings})[state.tab]();if(version!==requestVersion||DB.me?.id!==uid||state.tab==='overview'&&window.MagemindDashboard.isEditing())return;replaceContent(el,html);pendingData=false;syncFingerprint='';syncStatus(version).catch(()=>{});if(state.tab==='overview')window.MagemindDashboard.mount();$('tracking-toolbar').toggleAttribute('inert',Boolean(el.querySelector('.mt-connection-gate')));maybeCelebrate();}
-  catch(e){if(version===requestVersion&&user)replaceContent(el,'<div class="error-state"><h2>Não foi possível carregar</h2><p>'+esc(e.message)+'</p>'+button('Tentar novamente','refresh')+'</div>');if(options.propagate)throw e;}
+  }const status=(options.campaignSearch||options.orderUpdate)&&setup?setup:await api('/onboarding');if(version!==requestVersion||DB.me?.id!==uid)return;setup=status;const html=await ({overview,orders,products:productList,ads,integrations,settings})[state.tab]();if(version!==requestVersion||DB.me?.id!==uid||state.tab==='overview'&&window.MagemindDashboard.isEditing()||options.orderUpdate&&!ordersIdle())return;replaceContent(el,html);pendingData=false;syncFingerprint='';syncStatus(version).catch(()=>{});if(state.tab==='overview')window.MagemindDashboard.mount();$('tracking-toolbar').toggleAttribute('inert',Boolean(el.querySelector('.mt-connection-gate')));maybeCelebrate();}
+  catch(e){if(version===requestVersion&&user&&!options.orderUpdate)replaceContent(el,'<div class="error-state"><h2>Não foi possível carregar</h2><p>'+esc(e.message)+'</p>'+button('Tentar novamente','refresh')+'</div>');if(options.propagate)throw e;}
  }
  async function syncStatus(version){
   const label=$('tracking-sync-status');if(!label)return;
   if(version!==requestVersion)return;
   if(!['overview','ads','orders'].includes(state.tab)){label.textContent='';return;}
   if(observer()){if(pendingData)markPending();else label.textContent='';return;}
+  if(refreshOrdersWhenIdle())return;
   if(state.tab==='overview'&&dashboardQuoteRefreshAt&&Date.now()>=dashboardQuoteRefreshAt&&!document.hidden&&
      !$('tracking-dialog').open&&!periodPopover.isOpen()&&!window.MagemindDashboard.isEditing()&&
      !document.activeElement?.closest('input,select,textarea,[contenteditable=true],#md-dashboard-root button')){
@@ -330,7 +345,7 @@
   const order=select('orders-sort','<span class="sr-only">Ordenar pedidos</span>',
    [['newest','Mais recentes primeiro'],['oldest','Mais antigos primeiro']],state.orderSort,'data-trigger-label="Ordem"');
   const rows=data.rows.length?orderCards(data.rows)+table(['Pedido / checkout','Comprador','Status','Pagamento','Valor','Origem','Criado',''],data.rows.map(o=>
-   '<tr><td>'+esc(o.external_id)+'<small>'+esc(brand.name(o.provider))+'</small></td><td>'+esc(o.buyer_name||'Não informado')+'</td><td>'+pill(o.status)+(o.renewal?' <small>Renovação</small>':'')+'</td><td>'+esc(paymentLabel(o.payment_method))+'</td><td>'+money(o.gross_minor,o.currency,o.amount_scale)+'</td><td>'+esc(brand.source(o.channel))+'</td><td>'+dt(o.created_at)+'</td><td>'+button('Detalhes','order','data-id="'+esc(o.id)+'"')+'</td></tr>'))+paginate(data.total,36):
+   '<tr><td>'+esc(o.external_id)+'<small>'+esc(brand.name(o.provider))+'</small></td><td>'+esc(o.buyer_name||'Não informado')+'</td><td>'+orderPill(o)+(o.renewal?' <small>Renovação</small>':'')+'</td><td>'+esc(paymentLabel(o.payment_method))+'</td><td>'+money(o.gross_minor,o.currency,o.amount_scale)+'</td><td>'+esc(brand.source(o.channel))+'</td><td>'+dt(o.created_at)+'</td><td>'+button('Detalhes','order','data-id="'+esc(o.id)+'"')+'</td></tr>'))+paginate(data.total,36):
    '<p>Nenhum pedido encontrado. Ajuste a busca ou os filtros.</p>';
   return ordersFilters()+'<section class="panel mt-order-list"><div class="panel-head"><h2>Todos os pedidos</h2>'+order+'</div><div class="panel-body">'+rows+'</div></section>';
  }
@@ -743,14 +758,15 @@
    Bruto:money(o.gross_minor),'Receita do usuário':money(o.recipient_minor),Devolvido:money(o.refund_minor),
    Comprador:o.buyer_name||'Indisponível','E-mail':o.buyer_email||'Indisponível',Telefone:o.buyer_phone||'Indisponível',Criado:dt(o.created_at),Aprovado:dt(o.approved_at)};
   const grid=values=>'<dl class="detail-grid">'+Object.entries(values).map(([key,value])=>'<div><dt>'+esc(key)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>';
-  modal('Pedido '+o.external_id,'<div class="mt-order-detail">'+pill(o.status)+grid(details)+
+  modal('Pedido '+o.external_id,'<div class="mt-order-detail">'+orderPill(o)+
+   (isPaymentReview(o)?'<p class="mt-cost-explanation">O cartão foi autorizado e o pagamento aguarda a conclusão da análise antifraude.</p>':'')+grid(details)+
    (o.money_components?.manual_fees?'<p class="mt-cost-explanation">A loja informou o valor bruto. O resultado é estimado com as taxas e os custos cadastrados na sua conta.</p>':'')+
    '<h3>Itens</h3>'+table(['Produto','Quantidade','Total da linha'],d.items.map(i=>'<tr><td>'+esc(i.name)+'</td><td>'+i.quantity+'</td><td>'+money(i.amount_minor)+'</td></tr>'))+
    '<h3>Origem da venda</h3>'+grid(originDetails)+'<h3>Histórico auditável</h3><ul class="timeline">'+d.history.map(e=>
     '<li>'+dt(e.occurred_at)+'<strong>'+esc(statusLabel[e.status])+' · '+esc(e.processing)+'</strong><small>'+esc(e.reason||e.event_key)+'</small></li>').join('')+'</ul></div>');
  }
  async function customerDetail(id){
-  const d=await api('/customer',null,{id});modal(d.customer.name||'Comprador','<p>'+esc(d.customer.email||'E-mail não informado')+' · '+esc(d.customer.phone||'Telefone não informado')+'</p>'+table(['Pedido','Status','Moeda','Total',''],d.orders.map(o=>'<tr><td>'+esc(o.external_id)+'</td><td>'+pill(o.status)+'</td><td>'+esc(o.currency)+'</td><td>'+esc(Number(o.gross_minor)/10**o.amount_scale)+'</td><td>'+button('Abrir','order','data-id="'+esc(o.id)+'"')+'</td></tr>'))+'<p class="small">Até 25 compras recentes. Identidade canônica '+esc(d.customer.provider)+' / '+esc(d.customer.external_id)+'.</p>');
+  const d=await api('/customer',null,{id});modal(d.customer.name||'Comprador','<p>'+esc(d.customer.email||'E-mail não informado')+' · '+esc(d.customer.phone||'Telefone não informado')+'</p>'+table(['Pedido','Status','Moeda','Total',''],d.orders.map(o=>'<tr><td>'+esc(o.external_id)+'</td><td>'+orderPill(o)+'</td><td>'+esc(o.currency)+'</td><td>'+esc(Number(o.gross_minor)/10**o.amount_scale)+'</td><td>'+button('Abrir','order','data-id="'+esc(o.id)+'"')+'</td></tr>'))+'<p class="small">Até 25 compras recentes. Identidade canônica '+esc(d.customer.provider)+' / '+esc(d.customer.external_id)+'.</p>');
  }
  async function sitesForm(){
   const sites=await api('/sites');

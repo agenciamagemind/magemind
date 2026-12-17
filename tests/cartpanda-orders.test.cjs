@@ -48,6 +48,67 @@ test('Cartpanda imports a real Appmax transaction with the legacy test flag', as
   assert.equal(event.approved_at, '2026-10-02T06:07:33.000Z');
 });
 
+test('Cartpanda stores card orders before approval and distinguishes verified antifraud review', async () => {
+  const { normalizeWebhook, cartpandaWebhookNeedsConfirmation } = await webhooks;
+  const { cartpandaOrderSnapshot } = await orders;
+  const approved = cartpandaOrder({ total_price: '1.291,00', unformatted_total_price: 129100 });
+  const created = { ...approved, payment_status: 1, payment: { ...approved.payment, status_id: 1 } };
+  const authorization = {
+    ...created, payment_status: 2, paid_at: '2026-10-02 03:06:00', updated_at: '2026-10-02 03:06:00',
+    payment: { ...created.payment, status_id: 2 }
+  };
+  const pending = await cartpandaOrderSnapshot(created, context);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.money_components.payment_review, undefined);
+  assert.equal(cartpandaWebhookNeedsConfirmation({ order: authorization }), false);
+  const review = await normalizeWebhook('cartpanda', { order: authorization }, context);
+  assert.equal(review.status, 'pending');
+  assert.equal(review.money_components.payment_review, true);
+  assert.equal(review.approved_at, null);
+  assert.equal(review.gross_amount_minor, 129100);
+  const paid = await cartpandaOrderSnapshot(approved, context);
+  assert.equal(paid.order_id, review.order_id);
+  assert.equal(paid.status, 'paid');
+  assert.equal(paid.money_components.payment_review, undefined);
+  assert.equal(paid.approved_at, '2026-10-02T06:07:33.000Z');
+  assert.equal(await cartpandaOrderSnapshot({ ...authorization, test: 1 }, context), null);
+  assert.equal(await cartpandaOrderSnapshot({ ...authorization, payment: null }, context), null);
+  const pix = await cartpandaOrderSnapshot({ ...created, is_cartx_test: 0, payment_type: 'pix' }, context);
+  assert.equal(pix.status, 'pending');
+  assert.equal(pix.money_components.payment_review, undefined);
+});
+
+test('the Cartpanda webhook fallback queries the exact order and validates its identity', async () => {
+  const { cartpandaOrderById } = await orders;
+  const credentials = {slug:'loja-exemplo',token:'fake-token-123'};
+  const order = await cartpandaOrderById(credentials, '4001', async (url, options) => {
+    assert.equal(url.href, 'https://accounts.cartpanda.com/api/loja-exemplo/orders/4001');
+    assert.equal(options.redirect, 'error');
+    return Response.json({ order: cartpandaOrder() });
+  });
+  assert.equal(order.id, 4001);
+  await assert.rejects(cartpandaOrderById(credentials, '4001', async () =>
+    Response.json({ order: cartpandaOrder({ id: 4002 }) })), /identity mismatch/);
+});
+
+test('Appmax OrderPaid authorization does not approve the sale before antifraud clears', async () => {
+  const { normalizeAppmax } = await webhooks;
+  const data = {id:4001, status:'autorizado', total:1291, payment_type:'CreditCard',
+    created_at:'2026-10-02 03:05:47', paid_at:'2026-10-02 03:06:00',
+    products:[{sku:'21',name:'Produto de exemplo',quantity:1,price:1291}]};
+  for(const event of ['OrderAuthorized','OrderPaid','order_paid']){
+    const review=normalizeAppmax({ event,data },{...context,eventId:'appmax-review-'+event});
+    assert.equal(review.status,'pending');
+    assert.equal(review.approved_at,null);
+    assert.equal(review.money_components.payment_review,true);
+  }
+  const paid=normalizeAppmax({event:'OrderPaid',data:{...data,status:'aprovado',updated_at:'2026-10-02 03:07:48'}},
+    {...context,eventId:'appmax-approved'});
+  assert.equal(paid.order_id,'4001');
+  assert.equal(paid.status,'paid');
+  assert.equal(paid.money_components.payment_review,undefined);
+});
+
 test('explicit tests, sandbox and unverified Cartpanda payments stay excluded', async () => {
   const { normalizeWebhook, isSyntheticWebhook } = await webhooks;
   for (const fields of [

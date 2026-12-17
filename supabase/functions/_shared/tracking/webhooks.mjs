@@ -94,7 +94,10 @@ export function normalizePerfectPay(p,c){
 }
 const cartpandaOrder = payload => payload?.order || payload?.data?.order || payload || {};
 
-function confirmedCartpandaAppmaxPayment(order) {
+const reviewStates=new Set(['authorized','authorised','autorizado','under_review','in_review','in_analysis','antifraud_review','analise_antifraude','em_analise_antifraude']);
+const paymentState=value=>String(value??'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[\s-]+/g,'_');
+
+function linkedCartpandaAppmaxPayment(order) {
  const payment = order.payment;
  const transactionId = String(order.payment_gateway_id ?? '');
  return ['0','false'].includes(String(order.test).toLowerCase())
@@ -102,8 +105,26 @@ function confirmedCartpandaAppmaxPayment(order) {
   && order.source_name === 'checkout'
   && order.payment_gateway === 'appmax' && payment?.gateway === 'appmax'
   && /^[1-9][0-9]*$/.test(transactionId) && String(payment.appmax_payment_id) === transactionId
-  && String(payment.order_id) === String(order.id)
-  && (Number(payment.status_id) === 3 || Number(order.status_id) === 5 || Number(order.chargeback_received) === 1);
+  && String(payment.order_id) === String(order.id);
+}
+
+function confirmedCartpandaAppmaxPayment(order) {
+ return linkedCartpandaAppmaxPayment(order) &&
+  (Number(order.payment.status_id) === 3 || Number(order.status_id) === 5 || Number(order.chargeback_received) === 1);
+}
+
+function cartpandaPaymentReview(order) {
+ if(paymentMethod(order.payment_type)!=='CREDIT_CARD'||Number(order.payment?.status_id)===3)return false;
+ return [order.financial_status,order.payment?.status].some(value=>reviewStates.has(paymentState(value)))||
+  (linkedCartpandaAppmaxPayment(order)&&Number(order.payment.status_id)===2);
+}
+
+function verifiedCartpandaOpenPayment(order) {
+ if(!linkedCartpandaAppmaxPayment(order))return false;
+ if(cartpandaPaymentReview(order))return true;
+ // Pending and cancelled orders can also have a real Appmax transaction.
+ const status=Number(order.payment_status);
+ return (status===1||status===4)&&Number(order.payment.status_id)===status;
 }
 
 function webhookTestStatus(provider, payload) {
@@ -115,7 +136,8 @@ function webhookTestStatus(provider, payload) {
   || flagged(order.payment?.is_test) || flagged(order.payment?.test)) return 'test';
  // The legacy flag also appears on real Appmax checkouts. Some webhooks omit
  // the payment data the authenticated orders API provides for verification.
- if ([payload?.is_cartx_test, order.is_cartx_test].some(flagged) && !confirmedCartpandaAppmaxPayment(order)) return 'unverified';
+ if ([payload?.is_cartx_test, order.is_cartx_test].some(flagged) &&
+  !confirmedCartpandaAppmaxPayment(order) && !verifiedCartpandaOpenPayment(order)) return 'unverified';
  return 'live';
 }
 
@@ -127,21 +149,29 @@ export function cartpandaWebhookNeedsConfirmation(payload) {
  return webhookTestStatus('cartpanda', payload) === 'unverified';
 }
 
+export function cartpandaWebhookOrderId(payload) {
+ const orderId=String(cartpandaOrder(payload).id??'');
+ return /^[1-9][0-9]{0,19}$/.test(orderId)?orderId:null;
+}
+
 export function cartpandaWebhookAttribution(payload) {
- const order=cartpandaOrder(payload);
- const orderId=String(order.id??'');
- if(!/^[1-9][0-9]{0,19}$/.test(orderId))return null;
- return {orderId,tracking:cartpandaTracking(order)};
+ const orderId=cartpandaWebhookOrderId(payload);
+ return orderId?{orderId,tracking:cartpandaTracking(cartpandaOrder(payload))}:null;
 }
 
 export function normalizeCartpanda(payload,c){
  const p=cartpandaOrder(payload),cur=currency(p.currency),gross=asMinor(p.unformatted_total_price)??decimal(p.total_price,cur);
  const label=String(p.status_id||'').toLowerCase().replaceAll('_',' ');
  if(Number(p.status_id)===6||label==='partial refund'||p.financial_status==='partially_refunded')throw new Error('Partial refund requires cumulative refund amount');
- const status=Number(p.chargeback_received)===1?'chargeback':Number(p.status_id)===5||label==='refund'||p.financial_status==='refunded'?'refunded':Number(p.payment_status)===3||p.financial_status==='paid'?'paid':Number(p.payment_status)===4||label==='canceled'||p.cancelled_at?'cancelled':'pending';
+ const review=cartpandaPaymentReview(p);
+ const status=Number(p.chargeback_received)===1?'chargeback':Number(p.status_id)===5||label==='refund'||p.financial_status==='refunded'?'refunded':
+  !review&&(Number(p.payment_status)===3||p.financial_status==='paid')?'paid':
+  Number(p.payment_status)===4||label==='canceled'||label==='cancelled'||p.cancelled_at?'cancelled':'pending';
  if(!Array.isArray(p.line_items)||!p.line_items.length)throw new Error('Cartpanda line items required');
  const paymentApproved = status === 'paid' && confirmedCartpandaAppmaxPayment(p) ? p.payment.updated_at : null;
- const times=chronology(p,c,p.created_at,p.paid_at||p.approved_at||paymentApproved||(['paid','refunded','chargeback'].includes(status)?p.processed_at:null),p.updated_at,status);
+ const paymentTime=['paid','refunded','chargeback'].includes(status)?p.paid_at||p.approved_at||paymentApproved||p.processed_at:null;
+ const times=chronology(p,c,p.created_at,paymentTime,p.updated_at||(!paymentTime?p.created_at:null),status);
+ if(status==='pending'&&review)times.money_components.payment_review=true;
  if(times.approved_at&&Date.parse(times.approved_at)>Date.parse(times.occurred_at)){
   // The gateway can confirm the payment after Cartpanda writes the order row.
   times.occurred_at=times.approved_at;
@@ -208,13 +238,27 @@ export function normalizeYampi(p,c){
 }
 export function normalizeAppmax(p,c){
  if(p.event_type&&p.event_type!=='order')return null;
- const status=({order_approved:'paid',order_paid:'paid',order_paid_by_pix:'paid',order_pending_integration:'paid',order_integrated:'paid',order_authorized:'pending',order_billet_created:'pending',order_pix_created:'pending',order_refund:'refunded',order_pix_expired:'cancelled',order_billet_overdue:'cancelled',order_refused_by_risk:'refused',order_chargeback_in_treatment:'disputed'})[p.event];
- if(p.event==='order_partial_refund')throw new Error('Partial refund requires cumulative refund amount');if(!status)return null;
- const r=p.data;if(!r||!r.order_id)throw new Error('Appmax order required');
+ const event=String(p.event??'').replace(/([a-z0-9])([A-Z])/g,'$1_$2').toLowerCase();
+ const statusByEvent=({order_approved:'paid',order_paid:'paid',order_paid_by_pix:'paid',order_pending_integration:'paid',order_integrated:'paid',order_authorized:'pending',order_billet_created:'pending',order_pix_created:'pending',order_refund:'refunded',order_pix_expired:'cancelled',order_billet_overdue:'cancelled',order_refused_by_risk:'refused',order_chargeback_in_treatment:'disputed'})[event];
+ if(event==='order_partial_refund')throw new Error('Partial refund requires cumulative refund amount');
+ if(!statusByEvent)return null;
+ const r=p.data,id=r?.order_id??r?.id;
+ if(!id)throw new Error('Appmax order required');
+ const method=event==='order_paid_by_pix'||r.payment_info?.pix?'PIX':r.payment_info?.boleto?'BOLETO':
+  event==='order_authorized'||r.payment_info?.credit_card?'CREDIT_CARD':paymentMethod(r.payment_type)||'OTHER';
+ const reported=paymentState(r.status);
+ const confirmed=['paid','approved','aprovado','integrado','pendente_integracao','pendente_integracao_em_analise'].includes(reported);
+ // Appmax can emit OrderPaid at authorization and again at final approval.
+ const review=event==='order_authorized'||(statusByEvent==='paid'&&reviewStates.has(reported))||
+  (event==='order_paid'&&method==='CREDIT_CARD'&&!reported);
+ const status=review||(event==='order_paid'&&method==='CREDIT_CARD'&&!confirmed)?'pending':statusByEvent;
  const gross=real(r.total),nativeNet=r.merchant_total==null?null:netWithin(real(r.merchant_total),gross),net=nativeNet??manualNet(c,gross),refund=status==='refunded'?gross:0;
- const times=chronology(r,c,r.created_at,r.paid_at,r.updated_at||r.refund_at||r.paid_at,status);
- const items=allocatedItems(r.products,gross,i=>({external_product_id:String(i.sku||i.id||''),name:i.name,quantity:Number(i.quantity),weight:real(i.price)*Number(i.quantity)}));
- const buyer=r.customer;return validateOrder({...base(c,r.order_id,status,'BRL',gross),...times,recipient_revenue_minor:net,refunded_amount_minor:refund,recipient_refunded_minor:refund?net:null,customer:customer(buyer?.id||r.order_id,buyer?.name,buyer?.email,buyer?.phone,Boolean(buyer?.id)),items,tracking:r.utm||{},payment_method:r.payment_info?.pix||p.event==='order_paid_by_pix'?'PIX':r.payment_info?.boleto?'BOLETO':r.payment_info?.credit_card?'CREDIT_CARD':'OTHER',installments:r.payment_info?.credit_card?.installments,money_components:{...times.money_components,manual_fees:nativeNet==null&&c.manual_fees===true,net_includes_gateway:nativeNet!=null,item_amounts_allocated:true}});
+ const times=chronology(r,c,r.created_at,status==='pending'?null:r.approved_at||r.paid_at,r.updated_at||r.refund_at||r.refunded_at||r.approved_at||r.paid_at,status);
+ if(review)times.money_components.payment_review=true;
+ const products=r.products?.length?r.products:r.bundles?.flatMap(bundle=>bundle.products||[]);
+ const items=allocatedItems(products,gross,i=>({external_product_id:String(i.sku||i.id||''),name:i.name,quantity:Number(i.quantity??1),weight:real(i.price)*Number(i.quantity??1)}));
+ const buyer=r.customer,buyerId=buyer?.id||r.customer_id;
+ return validateOrder({...base(c,id,status,'BRL',gross),...times,recipient_revenue_minor:net,refunded_amount_minor:refund,recipient_refunded_minor:refund?net:null,customer:customer(buyerId||id,buyer?.name||buyer?.fullname||[buyer?.firstname,buyer?.lastname].filter(Boolean).join(' '),buyer?.email,buyer?.phone||buyer?.telephone,Boolean(buyerId)),items,tracking:r.utm||{},payment_method:method,installments:r.payment_info?.credit_card?.installments??r.installments,money_components:{...times.money_components,manual_fees:nativeNet==null&&c.manual_fees===true,net_includes_gateway:nativeNet!=null,item_amounts_allocated:true}});
 }
 export async function normalizeWebhook(provider,payload,context){
  if(isSyntheticWebhook(provider,payload))throw new Error('Synthetic events are unavailable');
