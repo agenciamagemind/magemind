@@ -135,7 +135,7 @@
           <button type="button" class="quiet mt-fee-danger" data-fee-remove-tier>Remover faixa</button>
         </div>`).join('')}
       </details>` : ''}
-      <p class="small">Só os meios selecionados serão salvos. As taxas da integração ou do checkout têm prioridade sobre regras gerais. Se o checkout informar o valor cobrado, a Magemind usa esse valor.</p>`;
+      <p class="small">Cada taxa se aplica aos meios selecionados. Taxas com nomes diferentes se somam. Para o mesmo nome, a regra da integração ou do checkout tem prioridade. Se o checkout informar o valor cobrado, a Magemind usa esse valor.</p>`;
   }
 
   function selectMethod(host, selection) {
