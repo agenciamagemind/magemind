@@ -272,7 +272,13 @@ textarea.fi{resize:vertical;min-height:80px;line-height:1.5}
 .notif-item:hover{background:var(--bg3)}
 .notif-item.unread{background:var(--violetbg)}
 .notif-item.unread:hover{background:var(--violetbg)}
-.notif-icon{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0;margin-top:1px}
+.notif-icon{--notif-tone:var(--accent,var(--violet));width:36px;height:36px;border-radius:11px;display:grid;place-items:center;flex-shrink:0;margin-top:1px;color:color-mix(in srgb,var(--notif-tone) 74%,white);background:color-mix(in srgb,var(--notif-tone) 13%,transparent);border:1px solid color-mix(in srgb,var(--notif-tone) 23%,transparent)}
+.notif-icon svg{display:block;width:20px;height:20px}
+.notif-icon--positive{--notif-tone:var(--emerald)}
+.notif-icon--pending{--notif-tone:var(--amber)}
+.notif-icon--negative{--notif-tone:var(--rose)}
+.notif-icon--info{--notif-tone:var(--cyan)}
+.notif-icon--neutral{--notif-tone:var(--text3)}
 .notif-body{flex:1;min-width:0}
 .notif-title{font-size:12px;font-weight:600;color:var(--text);margin-bottom:2px;line-height:1.3}
 .notif-text{font-size:11px;color:var(--text3);line-height:1.4;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
@@ -5494,6 +5500,57 @@ function updateNotifBadge(){
   if(unread>0){ badge.style.display='flex'; badge.textContent=unread>9?'9+':String(unread); }
   else { badge.style.display='none'; }
 }
+
+const NOTIFICATION_ICONS = {
+  sale: ['positive', '<path d="M5 7h14l1 12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2L5 7Z"/><path d="M9 7V6a3 3 0 0 1 6 0v1m-6 7 2 2 4-4"/>'],
+  pending: ['pending', '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3 2"/>'],
+  renewal: ['positive', '<path d="M20 7a8 8 0 0 0-13-2L4 8m0-5v5h5m-5 9a8 8 0 0 0 13 2l3-3m0 5v-5h-5"/><path d="m9.5 12 1.7 1.7 3.3-3.4"/>'],
+  refused: ['negative', '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 9h18m-12 3 4 4m0-4-4 4m7-2h2"/>'],
+  cancelled: ['negative', '<path d="M9 3h6l6 6v6l-6 6H9l-6-6V9l6-6Z"/><path d="m9 9 6 6m0-6-6 6"/>'],
+  refund: ['pending', '<path d="M7 12H3V4h18v8h-5M6 7h1m10 2h1m-6-2a1.5 1.5 0 1 0 0 3"/><path d="m9 15-4 4 4 4m-4-4h11a3 3 0 0 0 3-3"/>'],
+  chargeback: ['negative', '<path d="M12 3 4 6v6c0 4.6 3.4 7.7 8 9 4.6-1.3 8-4.4 8-9V6l-8-3Z"/><path d="M8.5 12h7m-4-3.5L8 12l3.5 3.5"/>'],
+  disputed: ['pending', '<path d="M12 4v16m-5 0h10M4 8h16M6 8l-3 6h6L6 8Zm12 0-3 6h6l-3-6Z"/>'],
+  failure: ['negative', '<path d="M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0V8Zm6 9v4m-9 0L21 3"/>'],
+  demandCreated: ['info', '<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M12 11v6m-3-3h6"/>'],
+  demandStarted: ['accent', '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4V8Z"/>'],
+  demandCompleted: ['positive', '<path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m8.5 13.5 2.5 2.5 4.5-5"/>'],
+  demandUpdated: ['info', '<path d="M12 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M13 12l6.3-6.3 2 2L15 14l-3 1 1-3Zm4.2-4.2 2 2"/>'],
+  demandStatus: ['accent', '<path d="M4 7h15m-3-3 3 3-3 3m4 7H5m3-3-3 3 3 3"/>'],
+  creative: ['accent', '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m3 17 5-5 3 3 4-5 6 7"/>'],
+  comment: ['info', '<path d="M21 11a8 8 0 0 1-8 8H8l-5 2 1.5-4.5A8 8 0 0 1 3 11a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z"/><path d="M8 11h8"/>'],
+  paymentPending: ['pending', '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 9h18m-9 2.5v3m0 2h.01"/>'],
+  withdrawal: ['pending', '<rect x="3" y="6" width="17" height="14" rx="3"/><path d="M20 9h-5a2 2 0 0 0 0 4h5M7 11v5m-2-2 2 2 2-2"/>'],
+  withdrawalApproved: ['positive', '<rect x="3" y="6" width="18" height="14" rx="3"/><path d="M21 9h-5a2 2 0 0 0 0 4h5m-14 1 2 2 4-4"/>'],
+  withdrawalPaid: ['positive', '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 9h18m-13 5 3 3 5-5"/>'],
+  referral: ['positive', '<rect x="4" y="9" width="16" height="4" rx="1"/><path d="M6 13v8h12v-8M12 9v12M12 9H8.5a2.5 2.5 0 1 1 2.3-3.5L12 9Zm0 0h3.5a2.5 2.5 0 1 0-2.3-3.5L12 9Z"/>'],
+  referralRejected: ['negative', '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 9-5.2m3-1.8 6 6m0-6-6 6"/>'],
+  partnerSale: ['positive', '<path d="M4 7h16v10H4z"/><circle cx="12" cy="12" r="2.5"/><path d="M7 10H4m13 4h3M7 20h10"/>'],
+  user: ['info', '<circle cx="10" cy="8" r="3"/><path d="M4 20v-2a6 6 0 0 1 12 0v2m3-12v6m-3-3h6"/>'],
+  general: ['neutral', '<path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7Zm4 11h4"/>']
+};
+const NOTIFICATION_EVENT_ICONS = {
+  sale_created:'sale', sale_payment_pending:'paymentPending', partner_sale_updated:'partnerSale',
+  demand_created:'demandCreated', demand_started:'demandStarted', demand_completed:'demandCompleted',
+  demand_updated:'demandUpdated', demand_status:'demandStatus', demand_creative_delivered:'creative',
+  comment_added:'comment', referral_approved:'referral', referral_rejected:'referralRejected', referral_removed:'referralRejected',
+  withdrawal_requested:'withdrawal', withdrawal_pending:'withdrawal', withdrawal_approved:'withdrawalApproved',
+  withdrawal_paid:'withdrawalPaid', withdrawal_rejected:'refused', withdrawal_reversed:'refund',
+  partner_withdrawal_requested:'withdrawal', partner_withdrawal_pending:'withdrawal', partner_withdrawal_approved:'withdrawalApproved',
+  partner_withdrawal_paid:'withdrawalPaid', partner_withdrawal_rejected:'refused', partner_withdrawal_reversed:'refund', partner_withdrawal_cancelled:'cancelled'
+};
+const NOTIFICATION_LEGACY_ICONS = {
+  '✅':'demandCompleted', '✏️':'demandUpdated', '✏':'demandUpdated', '👤':'user', '💬':'comment',
+  '💰':'sale', '📋':'demandCreated', '🔄':'demandStatus', '🎨':'creative', '💸':'withdrawal', '💳':'withdrawal',
+  '🎁':'referral', '⚠':'paymentPending', '⚠️':'paymentPending', '◷':'pending', '↗':'sale', '↩':'refund', '!':'failure'
+};
+function notificationIcon(notification){
+  const event=notification.trackingCategory||notification.eventType;
+  const icon=notification.trackingCategory?(Object.hasOwn(NOTIFICATION_ICONS,event)?event:'general'):
+    Object.hasOwn(NOTIFICATION_EVENT_ICONS,event)?NOTIFICATION_EVENT_ICONS[event]:
+    Object.hasOwn(NOTIFICATION_LEGACY_ICONS,notification.icon)?NOTIFICATION_LEGACY_ICONS[notification.icon]:'general';
+  const [tone,shape]=NOTIFICATION_ICONS[icon];
+  return `<span class="notif-icon notif-icon--${tone}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" focusable="false">${shape}</svg></span>`;
+}
 function renderNotifPanel(){
   const list  = document.getElementById('notif-list');
   const empty = document.getElementById('notif-empty');
@@ -5504,7 +5561,7 @@ function renderNotifPanel(){
   empty.hidden=notifs.length>0;
   list.innerHTML = notifs.map(n=>`
     <button type="button" class="notif-item${n.read?'':' unread'}" data-notif-id="${escapeHTML(n.id)}" data-demand-id="${escapeHTML(n.linkDemandId||'')}">
-      <span class="notif-icon" aria-hidden="true" style="background:${safeThemeColor(n.iconBg)}">${escapeHTML(n.icon)}</span>
+      ${notificationIcon(n)}
       <span class="notif-body">
         <span class="notif-title">${escapeHTML(n.title)}</span>
         <span class="notif-text">${escapeHTML(n.body)}</span>
@@ -5818,5 +5875,5 @@ async function clearDB(){
 <script src="push-notifications.js?v=20260925-2"></script>
 <div id="tracking-module" class="mt-root" hidden><div id="tracking-toolbar"><span class="period-label">Visão geral da sua operação</span><label id="tracking-workspace-label">Operação</label><div class="mt-period-control"><button id="tracking-period-toggle" class="quiet" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="tracking-period-popover"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18"/></svg><span><strong id="tracking-period-label">Última semana</strong><small id="tracking-period-dates"></small></span><svg class="mt-period-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button><div id="tracking-period-popover" class="mm-glass mm-anchored-popover mm-period-popover" popover="auto" role="dialog" aria-label="Selecionar período"><div class="mt-period-head">Período dos resultados</div><div id="tracking-period-options" role="group" aria-label="Períodos rápidos"></div><form id="tracking-custom-period" hidden><div class="mt-custom-dates"><label>Data inicial<input id="tracking-from" type="date" required></label><label>Data final<input id="tracking-to" type="date" required></label></div><p id="tracking-period-error" class="mt-period-error" role="alert" hidden></p><div class="actions"><button type="button" id="tracking-period-cancel" class="quiet">Cancelar</button><button class="primary" type="submit">Aplicar período</button></div></form></div></div><input type="hidden" id="tracking-currency" value="BRL"><button id="tracking-refresh" type="button" class="quiet" aria-label="Atualizar informações" title="Atualizar informações"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.5-1L20 9M4 15l2.4 3A7 7 0 0 0 18 17"/></svg></button><span id="tracking-sync-status" class="sr-only" role="status"></span></div><div id="tracking-content"></div></div>
 <dialog id="tracking-dialog" class="mt-root" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title"></h2><button id="close-dialog" class="quiet" aria-label="Fechar">✕</button></div><div id="dialog-content"></div></dialog>
-<script src="tracking-supabase.js?v=20261130-1"></script><script src="tracking-brands.js?v=20261129-1"></script><script src="tracking-periods.js"></script><script src="tracking-admin.js?v=20261122-1"></script><script src="tracking-connectors.js?v=20261030-7"></script><script src="tracking-fees.js?v=20261217-1"></script><script src="tracking-connections.js?v=20261122-1"></script><script src="tracking-revenue-chart.js?v=20261121-1"></script><script src="tracking-dashboard.js?v=20261129-1"></script><script src="tracking-integration-health.js?v=20261210-1"></script><script src="tracking-products.js?v=20261122-10"></script><script src="tracking-campaign-columns.js?v=20261126-1"></script><script src="tracking-campaign-manager.js?v=20261130-6"></script><script src="tracking-meta-editor.js?v=20261202-1"></script><script src="tracking-native.js?v=20261217-1"></script><script src="dashboard-appearance.js?v=20261202-1"></script><div id="support-whatsapp" hidden><div id="support-message" role="status" aria-live="polite" hidden><p id="support-message-text"></p><button id="support-message-close" type="button" aria-label="Fechar mensagem de ajuda">×</button></div><a id="support-whatsapp-link" href="https://wa.me/554899391390" target="_blank" rel="noopener noreferrer" aria-label="Pedir ajuda pelo WhatsApp" title="Pedir ajuda pelo WhatsApp"><svg width="27" height="27" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></a></div><script src="support-whatsapp.js?v=20261122-1"></script><script src="filter-ui.js?v=20261129-1"></script><script src="demand-workspace.js?v=20261121-3"></script><script src="demand-detail.js?v=20261030-7"></script><script src="document-library.js?v=20261202-1"></script><script src="creative-deliveries.js?v=20261122-2"></script><script src="referral-program.js?v=20261122-3"></script><script src="referral-capture.js?v=20261030-7"></script><script src="solution-scheduling.js?v=20261030-7"></script><script src="demand-capacity.js?v=20261102-2"></script><script src="demand-touch.js?v=20261030-7"></script><script src="oraculo.js?v=20261109-1"></script></body>
+<script src="tracking-supabase.js?v=20261130-1"></script><script src="tracking-brands.js?v=20261129-1"></script><script src="tracking-periods.js"></script><script src="tracking-admin.js?v=20261122-1"></script><script src="tracking-connectors.js?v=20261030-7"></script><script src="tracking-fees.js?v=20261217-1"></script><script src="tracking-connections.js?v=20261122-1"></script><script src="tracking-revenue-chart.js?v=20261121-1"></script><script src="tracking-dashboard.js?v=20261129-1"></script><script src="tracking-integration-health.js?v=20261210-1"></script><script src="tracking-products.js?v=20261122-10"></script><script src="tracking-campaign-columns.js?v=20261126-1"></script><script src="tracking-campaign-manager.js?v=20261130-6"></script><script src="tracking-meta-editor.js?v=20261202-1"></script><script src="tracking-native.js?v=20261222-1"></script><script src="dashboard-appearance.js?v=20261202-1"></script><div id="support-whatsapp" hidden><div id="support-message" role="status" aria-live="polite" hidden><p id="support-message-text"></p><button id="support-message-close" type="button" aria-label="Fechar mensagem de ajuda">×</button></div><a id="support-whatsapp-link" href="https://wa.me/554899391390" target="_blank" rel="noopener noreferrer" aria-label="Pedir ajuda pelo WhatsApp" title="Pedir ajuda pelo WhatsApp"><svg width="27" height="27" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg></a></div><script src="support-whatsapp.js?v=20261122-1"></script><script src="filter-ui.js?v=20261129-1"></script><script src="demand-workspace.js?v=20261121-3"></script><script src="demand-detail.js?v=20261030-7"></script><script src="document-library.js?v=20261202-1"></script><script src="creative-deliveries.js?v=20261122-2"></script><script src="referral-program.js?v=20261122-3"></script><script src="referral-capture.js?v=20261030-7"></script><script src="solution-scheduling.js?v=20261030-7"></script><script src="demand-capacity.js?v=20261102-2"></script><script src="demand-touch.js?v=20261030-7"></script><script src="oraculo.js?v=20261109-1"></script></body>
 </html>

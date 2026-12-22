@@ -42,3 +42,25 @@ test('all shipped JavaScript parses',()=>{
  const html=fs.readFileSync('index.html','utf8');for(const match of html.matchAll(/<script>([\s\S]*?)<\/script>/g))new vm.Script(match[1]);
  for(const path of ['partner-workspace.js','partners.js','product-ui.js','goals.js','tasks.js','security-rich-text.js','mobile-app.js','app-core.js','app-accessibility.js','push-notifications.js','service-worker.js'])new vm.Script(fs.readFileSync(path,'utf8'));
 });
+test('notification icons distinguish tracking statuses and support historical notifications',()=>{
+ const html=fs.readFileSync('index.html','utf8');
+ const context=vm.createContext({});
+ vm.runInContext(html.slice(html.indexOf('const NOTIFICATION_ICONS ='),html.indexOf('function renderNotifPanel()')),context);
+ const render=context.notificationIcon;
+ const categories=['sale','pending','renewal','refused','cancelled','refund','chargeback','disputed','failure'];
+ const trackingIcons=categories.map(trackingCategory=>render({trackingCategory,icon:'↗'}));
+ assert.equal(new Set(trackingIcons).size,categories.length);
+ assert.match(trackingIcons[0],/notif-icon--positive/);
+ assert.match(trackingIcons[1],/notif-icon--pending/);
+ assert.match(trackingIcons[5],/notif-icon--pending/);
+ assert.match(trackingIcons[6],/notif-icon--negative/);
+ assert.ok(trackingIcons.every(icon=>icon.includes('<svg')&&icon.includes('aria-hidden="true"')));
+ assert.equal(render({eventType:'demand_completed',icon:'🔄'}),render({eventType:'general',icon:'✅'}));
+ assert.notEqual(render({eventType:'demand_created'}),render({eventType:'demand_creative_delivered'}));
+ assert.notEqual(render({eventType:'partner_withdrawal_pending'}),render({eventType:'partner_withdrawal_paid'}));
+ const generic=render({eventType:'general'});
+ assert.equal(render({eventType:'constructor',icon:'<script>alert(1)</script>'}),generic);
+ assert.equal(render({trackingCategory:'unknown',icon:'↗'}),generic);
+ assert.match(html,/\$\{notificationIcon\(n\)\}/);
+ assert.match(fs.readFileSync('tracking-native.js','utf8'),/trackingCategory:n\.category/);
+});
