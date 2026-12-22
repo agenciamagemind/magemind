@@ -5525,10 +5525,15 @@ const NOTIFICATION_ICONS = {
   referral: ['positive', '<rect x="4" y="9" width="16" height="4" rx="1"/><path d="M6 13v8h12v-8M12 9v12M12 9H8.5a2.5 2.5 0 1 1 2.3-3.5L12 9Zm0 0h3.5a2.5 2.5 0 1 0-2.3-3.5L12 9Z"/>'],
   referralRejected: ['negative', '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 9-5.2m3-1.8 6 6m0-6-6 6"/>'],
   partnerSale: ['positive', '<path d="M4 7h16v10H4z"/><circle cx="12" cy="12" r="2.5"/><path d="M7 10H4m13 4h3M7 20h10"/>'],
+  strategicProfit: ['positive', '<path d="M3 19h18M5 16l5-5 4 3 6-8m-5 0h5v5"/>'],
+  strategicLoss: ['negative', '<path d="M3 5h18M5 8l5 5 4-3 6 8m-5 0h5v-5"/>'],
+  strategicRoas: ['info', '<path d="M4 20V4m0 16h16M8 15l4-4 3 2 5-7m-5 0h5v5"/>'],
+  strategicMargin: ['accent', '<circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/><path d="M5 19 19 5"/>'],
   user: ['info', '<circle cx="10" cy="8" r="3"/><path d="M4 20v-2a6 6 0 0 1 12 0v2m3-12v6m-3-3h6"/>'],
   general: ['neutral', '<path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7Zm4 11h4"/>']
 };
 const NOTIFICATION_EVENT_ICONS = {
+  strategic_profit:'strategicProfit', strategic_loss:'strategicLoss', strategic_roas:'strategicRoas', strategic_margin:'strategicMargin', strategic_payments:'paymentPending',
   sale_created:'sale', sale_payment_pending:'paymentPending', partner_sale_updated:'partnerSale',
   demand_created:'demandCreated', demand_started:'demandStarted', demand_completed:'demandCompleted',
   demand_updated:'demandUpdated', demand_status:'demandStatus', demand_creative_delivered:'creative',
@@ -5591,6 +5596,7 @@ async function clickNotif(nid,demandId){
     n.read=true;updateNotifBadge();renderNotifPanel();
   }
   if(n?.eventType?.startsWith('partner_')){closeNotifPanel();goTo(isAdmin()?(n.eventType.startsWith('partner_withdrawal_')?'withdrawals':'team'):'partners');return;}
+  if(n?.eventType?.startsWith('strategic_')){closeNotifPanel();goTo('dashboard');return;}
   if(isAdmin()&&n?.eventType?.startsWith('withdrawal_')){closeNotifPanel();goTo('withdrawals');return;}
   if(demandId){closeNotifPanel();await openDetail(demandId);}
   else if(n?.eventType==='sale_payment_pending'){closeNotifPanel();await refreshSales();document.getElementById('payment-alert')?.scrollIntoView({block:'nearest'});}
