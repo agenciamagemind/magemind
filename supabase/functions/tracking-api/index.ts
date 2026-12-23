@@ -4,7 +4,7 @@ import {oauthStart,exchangeOAuth,listAccounts,setMetaStatus,metaFailure,metaProf
 import {connector,validateWebhookSetup,webhookEndpoint,checkoutInstallRequest} from '../_shared/tracking/connectors.mjs';
 import {metaConfig,sessionId} from '../_shared/tracking-oauth.ts';
 import {metaColumnReport,metaColumnRequest} from '../_shared/tracking/meta-column-report.mjs';
-import {MetaInputError,metaAssetWriteFailure,metaCreateInput,metaCopyInput,metaCreate,metaCopy,metaCreationOptions,metaCreativeDetail,metaEditInput,metaEditSettings,metaEditTarget,metaEdit} from '../_shared/tracking/meta-management.mjs';
+import {MetaInputError,metaAssetWriteFailure,metaCreateInput,metaCopyInput,metaCreate,metaCopy,metaCreationOptions,metaCreativeDetail,metaCreativePreview,metaEditInput,metaEditSettings,metaEditTarget,metaEdit} from '../_shared/tracking/meta-management.mjs';
 import {metaAssets,metaParentSettings,metaUpload,mediaMaxBytes} from '../_shared/tracking/meta-assets.mjs';
 import {BodyLimitError,boundedBlob} from '../media-files/request-body.mjs';
 const rpc=async(db:any,name:string,args:any={})=>{const r=await db.rpc(name,args);if(r.error)throw r.error;return r.data;};
@@ -133,6 +133,23 @@ Deno.serve(async(req)=>{
    await rpc(client,'tracking_platform_save',{p:{app_id:String(input.app_id||''),config_id:String(input.config_id||''),api_version:'v25.0',allow_management:input.allow_management===true},c:secret?await encrypt({clientSecret:secret}):null});return json(req,{saved:true});
   }
   const w=String(input.workspace||'');
+  if(input.action==='meta_creative_preview'){
+   allowReads();
+   const accountId=String(input.account_id||''),entityId=String(input.entity_id||'');
+   if(!/^act_\d{1,24}$/.test(accountId)||!/^\d{1,40}$/.test(entityId))throw new MetaInputError('Selecione um anúncio da conta selecionada.');
+   const [account,connection,ad]=await Promise.all([
+    client.from('tracking_ad_accounts').select('account_id').eq('workspace_id',w).eq('provider','meta').eq('account_id',accountId).eq('selected',true).maybeSingle(),
+    client.from('tracking_integrations').select('*').eq('workspace_id',w).eq('provider','meta').eq('account_id',accountId).eq('connected',true).maybeSingle(),
+    client.from('tracking_ad_entities').select('creative_id').eq('workspace_id',w).eq('provider','meta').eq('account_id',accountId).eq('entity_id',entityId).eq('level','ad').maybeSingle()
+   ]);
+   if(account.error||connection.error||ad.error||!account.data||!connection.data||!ad.data)throw new Error('Forbidden');
+   const creativeId=ad.data.creative_id;
+   if(!creativeId||creativeId!==input.creative_id)return json(req,{creative_id:creativeId,urls:[]});
+   metaAuthorization(connection.data);
+   await operationLimit(db,'tracking-meta-preview:'+user.id,45);
+   try{return json(req,await metaCreativePreview(await metaCredentials(db,connection.data),creativeId));}
+   catch(error){if(error instanceof MetaInputError||error instanceof MetaError)throw error;throw new MetaError(metaFailure(error));}
+  }
   if(input.action==='meta_creative_detail'){
    allowReads();
    const report=metaColumnRequest({...input,level:'ad',fields:[],settings:[]});

@@ -31,6 +31,9 @@
  let setup=null,costRules=[],costProducts=[],costHistory=false,celebrating=false,welcomePending=null,sessionStarted=Date.now(),onboardingExpanded=false;
  const day=timestamp=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date(timestamp));
  const state={workspace:null,tab:'overview',preset:'week',...periods.range('week'),currency:'BRL',page:1,status:'',provider:'',integration:'',channel:'',payment:'',search:'',orderSort:'newest'};
+ const creativePreview=window.MagemindCreativePreview.create({scope:()=>state.workspace,safeUrl:adCreativeSource,
+  load:input=>pilot&&!state.simulation_only&&window.MagemindTrackingBackend?.edge?
+   window.MagemindTrackingBackend.edge({action:'meta_creative_preview',...input}):Promise.resolve(null)});
  function campaignView(provider){
   const key=state.workspace+':'+provider;
   if(!adViews.has(key))adViews.set(key,{level:'campaign',sort:'spend_minor',direction:'desc',parent:'',account:'',accountIds:[],delivery:'',checked:new Set(),nodes:[],visible:[],accounts:[]});
@@ -68,7 +71,7 @@
  const dateLabel=value=>String(value||'').slice(0,10).split('-').reverse().join('/');
  function toast(message,type){window.toast(message,type);}
  function persist(){if(user){const {search,...safe}=state;localStorage.setItem('mm_tracking_state_'+user.user_id,JSON.stringify(safe));}}
- function clear(){clearTimeout(filterTimer);filterTimer=0;adViews.clear();metaReports.clear();restoreTrackingToolbar();requestVersion++;renderedScope='';pendingData=false;syncFingerprint='';closePeriod();window.MagemindDashboard.clear();onboardingExpanded=false;window.MagemindTrackingBackend?.subscribe(null,()=>{});user=null;workspaces=[];setup=null;costRules=[];costProducts=[];costFlow=null;welcomePending=null;state.workspace=null;state.search='';state.provider='';state.integration='';state.status='';state.channel='';state.payment='';state.preset='week';Object.assign(state,periods.range('week'));notificationIds.clear();notificationScope=null;$('tracking-content').replaceChildren();$('tracking-notifications-mount')?.replaceChildren();$('tracking-module').hidden=true;$('dialog-content').replaceChildren();$('tracking-dialog').close();}
+ function clear(){creativePreview.clear();clearTimeout(filterTimer);filterTimer=0;adViews.clear();metaReports.clear();restoreTrackingToolbar();requestVersion++;renderedScope='';pendingData=false;syncFingerprint='';closePeriod();window.MagemindDashboard.clear();onboardingExpanded=false;window.MagemindTrackingBackend?.subscribe(null,()=>{});user=null;workspaces=[];setup=null;costRules=[];costProducts=[];costFlow=null;welcomePending=null;state.workspace=null;state.search='';state.provider='';state.integration='';state.status='';state.channel='';state.payment='';state.preset='week';Object.assign(state,periods.range('week'));notificationIds.clear();notificationScope=null;$('tracking-content').replaceChildren();$('tracking-notifications-mount')?.replaceChildren();$('tracking-module').hidden=true;$('dialog-content').replaceChildren();$('tracking-dialog').close();}
  async function api(route,data,params={}){
   if(window.MagemindTrackingBackend)return window.MagemindTrackingBackend.call(route,data,params,state);
   const u=new URL(cfg.apiBase+route,location.origin);
@@ -84,6 +87,7 @@
  const isPaymentReview=order=>order.status==='pending'&&order.money_components?.payment_review===true;
  const orderPill=order=>isPaymentReview(order)?'<span class="pill pending mt-payment-review">Em análise antifraude</span>':pill(order.status);
  function modal(title,html){
+  creativePreview.hide();
   const dialog=$('tracking-dialog');
   $('dialog-title').textContent=title;
   $('dialog-content').innerHTML=html;
@@ -225,6 +229,7 @@
   $('campaign-search').value=value;
  }
  function replaceContent(el,html){
+  creativePreview.hide();
   const scrolls=[...el.querySelectorAll('.mt-ad-table-scroll')].map(node=>({platform:node.closest('[data-platform]').dataset.platform,left:node.scrollLeft,top:node.scrollTop}));
   const filters=el.querySelector('.mt-compact-filters');
   const expanded=filters?.classList.contains('app-filter-expanded');
@@ -329,7 +334,7 @@
   try{if(await ready()&&!observer()&&['overview','ads'].includes(state.tab)&&state.workspace&&window.MagemindTrackingBackend?.edge)await window.MagemindTrackingBackend.edge({action:'queue_ads_sync',workspace:state.workspace});await render();}
   catch(e){if(options.propagate)throw e;toast(e.message);}finally{refreshingAds=false;$('tracking-refresh').removeAttribute('aria-busy');$('tracking-refresh').disabled=false;}
  }
- function route(page){adDetailRequest++;$('mobile-track-export').hidden=true;$('mobile-track-connections').hidden=true;closePeriod();clearTimeout(filterTimer);filterTimer=0;if(page!=='dashboard'&&page!=='campaigns')restoreTrackingToolbar();if(page!=="dashboard")window.MagemindDashboard.leave();if(!window.trackingEnabled()||observer()&&['settings','dashboard','products'].includes(page)){$('tracking-module').hidden=true;return;}const tab=Object.keys(routes).find(k=>routes[k]===page);requestVersion++;if(!tab){$('tracking-module').hidden=true;return;}if(state.tab!==tab){campaignToolbarScope='';state.page=1;state.search='';state.provider='';state.integration='';state.status='';if(observer()){state.admin_workspace=null;state.workspace=null;state.admin_sort=tab==='ads'?'spend':'newest';}}state.tab=tab;render();}
+ function route(page){creativePreview.hide();adDetailRequest++;$('mobile-track-export').hidden=true;$('mobile-track-connections').hidden=true;closePeriod();clearTimeout(filterTimer);filterTimer=0;if(page!=='dashboard'&&page!=='campaigns')restoreTrackingToolbar();if(page!=="dashboard")window.MagemindDashboard.leave();if(!window.trackingEnabled()||observer()&&['settings','dashboard','products'].includes(page)){$('tracking-module').hidden=true;return;}const tab=Object.keys(routes).find(k=>routes[k]===page);requestVersion++;if(!tab){$('tracking-module').hidden=true;return;}if(state.tab!==tab){campaignToolbarScope='';state.page=1;state.search='';state.provider='';state.integration='';state.status='';if(observer()){state.admin_workspace=null;state.workspace=null;state.admin_sort=tab==='ads'?'spend':'newest';}}state.tab=tab;render();}
  async function overview(){
   const uid=user.user_id,w=state.workspace,[data,series]=await Promise.all([api('/dashboard'),api('/revenue-series')]);data.revenue_series=series;
   if(user?.user_id!==uid||state.workspace!==w||window.MagemindDashboard.isEditing())return '';
@@ -458,18 +463,23 @@
   return button(esc(row.name)+'<span aria-hidden="true"> ›</span>',row.level==='ad'?'ad-detail':'ad-drill',
    'data-provider="'+esc(row.provider)+'" data-account="'+esc(row.account_id)+'" data-entity="'+esc(row.entity_id)+'" data-level="'+esc(row.level)+'" title="'+esc(row.name)+'"');
  }
- function adCreativeThumbnail(row){
-  let source=null;
+ function adCreativeSource(value){
   try{
-   const url=new URL(row.creative_thumbnail_url);
+   const url=new URL(value);
    if(url.protocol==='https:'&&!url.username&&!url.password&&url.href.length<=2048&&
     /(^|\.)(fbcdn\.net|cdninstagram\.com|facebook\.com|instagram\.com|fbsbx\.com)$/.test(url.hostname)&&
-    ![...url.searchParams.keys()].some(key=>/^(access_token|appsecret_proof)$/i.test(key)))source=url.href;
+    ![...url.searchParams.keys()].some(key=>/^(access_token|appsecret_proof)$/i.test(key)))return url.href;
   }catch{}
-  return '<span class="mt-ad-creative-thumb" aria-hidden="true"'+(source?'':' title="Prévia indisponível"')+'>'+
-   '<svg class="mt-ad-creative-placeholder" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-5 4 4 3-3 4 4"/></svg>'+
+  return null;
+ }
+ function adCreativeThumbnail(row){
+  const source=adCreativeSource(row.creative_thumbnail_url),canPreview=Boolean(source||/^\d{1,40}$/.test(row.creative_id||''));
+  const attributes=canPreview?' type="button" data-creative-preview data-account="'+esc(row.account_id)+'" data-entity="'+esc(row.entity_id)+'" data-creative="'+esc(row.creative_id||'')+'" data-ad-name="'+esc(row.name)+'" aria-label="Visualizar criativo de '+esc(row.name)+'" aria-expanded="false"':' aria-hidden="true" title="Prévia indisponível"';
+  const tag=canPreview?'button':'span';
+  return '<'+tag+' class="mt-ad-creative-thumb"'+attributes+'>'+
+   '<svg class="mt-ad-creative-placeholder" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-5 4 4 3-3 4 4"/></svg>'+
    (source?'<img src="'+esc(source)+'" width="42" height="42" alt="" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer">':'')+
-   (source&&row.creative_is_video?'<span class="mt-ad-creative-video" title="Vídeo"><svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor"><path d="M4 2.5v7L9 6z"/></svg></span>':'')+'</span>';
+   (source&&row.creative_is_video?'<span class="mt-ad-creative-video" title="Vídeo" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor"><path d="M4 2.5v7L9 6z"/></svg></span>':'')+'</'+tag+'>';
  }
  function adNameCell(row,accountName){
   const label=adDetailButton(row)+'<small>'+esc(accountName)+'</small>';

@@ -60,6 +60,7 @@ test('thumbnail markup is lazy, safe, confined to Meta ads and retains a fallbac
   assert.match(html,/loading="lazy" decoding="async" fetchpriority="low"/);
   assert.match(html,/referrerpolicy="no-referrer"/);
   assert.match(html,/mt-ad-creative-video/);
+  assert.match(html,/<button class="mt-ad-creative-thumb" type="button" data-creative-preview/);
   assert.match(html,/data-action="ad-detail"/);
   assert.match(html,/mt-ad-creative-placeholder/);
   assert.doesNotMatch(ctx.adNameCell({...ad,level:'campaign'},'Conta 1'),/mt-ad-creative-thumb/);
@@ -67,4 +68,37 @@ test('thumbnail markup is lazy, safe, confined to Meta ads and retains a fallbac
   const failed=ctx.adNameCell({...ad,creative_thumbnail_url:'https://evil.example/creative.jpg'},'Conta 1');
   assert.doesNotMatch(failed,/<img/);
   assert.match(failed,/Prévia indisponível/);
+});
+
+test('Meta hover preview requests a larger rendition and returns only safe media URLs', async () => {
+  const {metaCreativePreview}=await import('../supabase/functions/_shared/tracking/meta-management.mjs');
+  const original='https://scontent.test.fbcdn.net/original.jpg',large='https://external.test.fbcdn.net/large.jpg';
+  let calls=0;
+  const result=await metaCreativePreview(config,'123',async url=>{
+    calls++;
+    assert.equal(url.pathname,'/v25.0/123');
+    assert.equal(url.searchParams.get('thumbnail_width'),'640');
+    assert.equal(url.searchParams.get('thumbnail_height'),'640');
+    return Response.json({id:'123',image_url:original,thumbnail_url:large});
+  });
+  assert.deepEqual(result,{creative_id:'123',urls:[original,large]});
+  assert.equal(calls,1);
+  assert.deepEqual(await metaCreativePreview(config,'123',async()=>Response.json({id:'123',image_url:'https://example.test/unsafe',thumbnail_url:large+'?access_token=secret'})),{creative_id:'123',urls:[]});
+  await assert.rejects(metaCreativePreview(config,'123',async()=>Response.json({id:'999',thumbnail_url:large})),/indisponível/);
+});
+
+test('preview geometry stays inside wide, narrow and zoomed viewports at every edge', () => {
+  const context=vm.createContext({window:{}});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../tracking-creative-preview.js'),'utf8'),context);
+  const {placement}=context.window.MagemindCreativePreview;
+  for(const size of [{left:0,top:0,width:1440,height:900},{left:0,top:0,width:390,height:844},{left:40,top:30,width:320,height:520}]){
+    for(const [x,y] of [[size.left+4,size.top+8],[size.left+size.width-46,size.top+8],[size.left+4,size.top+size.height-48],[size.left+size.width-46,size.top+size.height-48],[size.left+size.width/2-20,size.top+size.height/2-20]]){
+      const anchor={left:x,top:y,right:x+42,bottom:y+42,width:42,height:42};
+      const result=placement(anchor,size);
+      assert.ok(result.left>=size.left+12&&result.top>=size.top+12);
+      assert.ok(result.left+result.width<=size.left+size.width-12&&result.top+result.height<=size.top+size.height-12);
+      const overlaps=result.left<anchor.right&&result.left+result.width>anchor.left&&result.top<anchor.bottom&&result.top+result.height>anchor.top;
+      assert.equal(overlaps,false);
+    }
+  }
 });

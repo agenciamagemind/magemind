@@ -53,7 +53,7 @@ async function metaEntityPages(c,account,edge,fields,fetcher){
   }while(after);
   return nodes;
 }
-function metaThumbnail(value){
+export function metaThumbnail(value){
  try{
   const url=new URL(value);
   if(url.protocol!=='https:'||url.username||url.password||url.href.length>2048||

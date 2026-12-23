@@ -1,4 +1,4 @@
-import { metaAttribution, metaPurchaseAmount, metaRead } from './adapters.mjs';
+import { metaAttribution, metaPurchaseAmount, metaRead, metaThumbnail } from './adapters.mjs';
 import { SCALES } from './contracts.mjs';
 
 const ids = /^\d{1,40}$/;
@@ -681,6 +681,14 @@ export async function advanceMetaCopy(config,account,previous,fetcher=fetch){
 function media(value){
   const url=safeHttps(value);
   return url&&/(^|\.)(fbcdn\.net|cdninstagram\.com|facebook\.com)$/.test(url.hostname)?url.href:null;
+}
+
+export async function metaCreativePreview(config,creativeId,fetcher=fetch){
+  const requested=id(creativeId,'criativo');
+  const params={fields:'id,image_url,thumbnail_url',thumbnail_width:'640',thumbnail_height:'640'};
+  const creative=await metaRead(config,requested,params,fetcher);
+  if(String(creative.id)!==requested)throw new MetaInputError('Prévia do criativo indisponível.');
+  return {creative_id:requested,urls:[...new Set([metaThumbnail(creative.image_url),metaThumbnail(creative.thumbnail_url)].filter(Boolean))]};
 }
 
 export async function metaCreativeDetail(config,account,entity,range,currency,fetcher=fetch){
