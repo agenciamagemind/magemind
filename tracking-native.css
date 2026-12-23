@@ -115,6 +115,13 @@ body.tracking-pilot .overlay.open .modal,body.tracking-pilot .overlay.open .moda
 .mt-root .mt-ad-table .mt-ad-name button{color:var(--platform-accent);font-weight:500;background:transparent;border:0;padding:0;text-align:left;line-height:1.5;overflow-wrap:anywhere}
 .mt-root .mt-ad-table .mt-ad-name strong{font-weight:500;overflow-wrap:anywhere}
 .mt-root .mt-ad-table small{display:block;color:var(--text3);font-size:10px;margin-top:5px;max-width:300px;overflow-wrap:anywhere;white-space:normal}
+.mt-root .mt-ad-creative-name{display:flex;align-items:center;gap:9px;min-width:0}
+.mt-root .mt-ad-creative-thumb{position:relative;display:grid;place-items:center;flex:0 0 42px;width:42px;height:42px;overflow:hidden;border-radius:7px;background:var(--bg3);border:1px solid var(--border2);color:var(--text4)}
+.mt-root .mt-ad-creative-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.mt-root .mt-ad-creative-video{position:absolute;bottom:3px;right:3px;display:grid;place-items:center;width:15px;height:15px;border-radius:50%;color:#fff;background:#111b;box-shadow:0 1px 3px #0004}
+.mt-root .mt-ad-creative-label{flex:1;min-width:0;overflow:hidden}
+.mt-root .mt-ad-table .mt-ad-creative-label button{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;max-width:100%;white-space:normal;min-height:0}
+.mt-root .mt-ad-table .mt-ad-creative-label small{margin-top:3px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .mt-root .mt-ad-table .status-switch{font-size:11px;white-space:nowrap}
 .mt-root .mt-ad-table tfoot td,.mt-root .mt-ad-table tfoot th{background:var(--bg3);font-weight:600;border-bottom:0;position:sticky;bottom:0;z-index:1}
 .mt-ad-money-total{display:block}
@@ -301,6 +308,8 @@ body.tracking-pilot .overlay.open .modal,body.tracking-pilot .overlay.open .moda
  .mt-root .mt-ad-with-selection tbody td.mt-ad-selection-cell{position:absolute;inset:12px auto auto 5px;min-width:30px;width:30px}
  .mt-root .mt-ad-with-selection tbody td.mt-ad-selection-cell input{width:21px;height:21px}
  .mt-root .mt-ad-with-selection tbody td.mt-ad-name{padding-inline-start:28px}
+ .mt-root .mt-ad-creative-thumb{flex-basis:38px;width:38px;height:38px}
+ .mt-root .mt-ad-creative-name{gap:7px}
  .mt-root .mt-manager-heading-actions button{min-height:36px;padding-inline:8px;font-size:10px}
 }
 @media(max-width:600px){

@@ -39,24 +39,51 @@ export async function refreshKiwify(c,fetcher=fetch){
  const r=await providerFetch('https://public-api.kiwify.com/v1/oauth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:c.client_id,client_secret:c.client_secret})},fetcher);
  if(!r.access_token)throw new Error('Token Kiwify inválido');return {...c,access_token:r.access_token,token_expires_at:Date.now()+Number(r.expires_in||86400)*1000};
 }
-export async function metaEntities(c,account,fetcher=fetch){
- const entities=[];
- for(const [edge,level,parent] of [['campaigns','campaign',null],['adsets','group','campaign_id'],['ads','ad','adset_id']]){
-  const fields=['id','name','configured_status','status',parent].filter(Boolean).join(',');
+async function metaEntityPages(c,account,edge,fields,fetcher){
+  const nodes=[];
   let after;
   const cursors=new Set();
   do{
    const page=await metaRead(c,account+'/'+edge,{fields,limit:'100',...(after?{after}:{})},fetcher);
    if(!Array.isArray(page.data))throw new Error('Invalid Meta entity page');
-   for(const node of page.data){
-    const configured=node.configured_status||node.status||'UNKNOWN';
-    entities.push({entity_id:String(node.id),level,name:node.name,parent_id:parent?node[parent]:null,
-     status:configured==='ACTIVE'?'ACTIVE':'PAUSED',provider_status:configured});
-   }
+   nodes.push(...page.data);
    after=page.paging?.next&&page.paging?.cursors?.after;
    if(after&&cursors.has(after))throw new Error('Repeated Meta entity cursor');
    if(after)cursors.add(after);
   }while(after);
+  return nodes;
+}
+function metaThumbnail(value){
+ try{
+  const url=new URL(value);
+  if(url.protocol!=='https:'||url.username||url.password||url.href.length>2048||
+   !/(^|\.)(fbcdn\.net|cdninstagram\.com|facebook\.com|instagram\.com|fbsbx\.com)$/.test(url.hostname)||
+   [...url.searchParams.keys()].some(key=>/^(access_token|appsecret_proof)$/i.test(key)))return null;
+  return url.href;
+ }catch{return null;}
+}
+export async function metaEntities(c,account,fetcher=fetch){
+ const entities=[];
+ for(const [edge,level,parent] of [['campaigns','campaign',null],['adsets','group','campaign_id'],['ads','ad','adset_id']]){
+  const fields=['id','name','configured_status','status',parent].filter(Boolean).join(',');
+  let nodes;
+  try{
+   nodes=await metaEntityPages(c,account,edge,fields+(level==='ad'?',creative{id,thumbnail_url,object_type,video_id}':''),fetcher);
+  }catch(error){
+   // Creative access can be unavailable independently of the ad list. Retry
+   // with the original fields so reports and delivery status remain usable.
+   if(level!=='ad'||![10,100,200].includes(Number(error?.providerCode)))throw error;
+   nodes=await metaEntityPages(c,account,edge,fields,fetcher);
+  }
+  for(const node of nodes){
+    const configured=node.configured_status||node.status||'UNKNOWN';
+    const creative=level==='ad'?node.creative:null;
+    const creativeId=String(creative?.id??'');
+    entities.push({entity_id:String(node.id),level,name:node.name,parent_id:parent?node[parent]:null,
+     status:configured==='ACTIVE'?'ACTIVE':'PAUSED',provider_status:configured,
+     ...(/^\d{1,40}$/.test(creativeId)?{creative_id:creativeId,creative_thumbnail_url:metaThumbnail(creative.thumbnail_url),
+      creative_is_video:Boolean(creative.video_id)||creative.object_type==='VIDEO'}:{})});
+  }
  }
  return entities;
 }

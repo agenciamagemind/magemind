@@ -456,8 +456,35 @@
   }
  function adDetailButton(row){
   return button(esc(row.name)+'<span aria-hidden="true"> ›</span>',row.level==='ad'?'ad-detail':'ad-drill',
-   'data-provider="'+esc(row.provider)+'" data-account="'+esc(row.account_id)+'" data-entity="'+esc(row.entity_id)+'" data-level="'+esc(row.level)+'"');
+   'data-provider="'+esc(row.provider)+'" data-account="'+esc(row.account_id)+'" data-entity="'+esc(row.entity_id)+'" data-level="'+esc(row.level)+'" title="'+esc(row.name)+'"');
  }
+ function adCreativeThumbnail(row){
+  let source=null;
+  try{
+   const url=new URL(row.creative_thumbnail_url);
+   if(url.protocol==='https:'&&!url.username&&!url.password&&url.href.length<=2048&&
+    /(^|\.)(fbcdn\.net|cdninstagram\.com|facebook\.com|instagram\.com|fbsbx\.com)$/.test(url.hostname)&&
+    ![...url.searchParams.keys()].some(key=>/^(access_token|appsecret_proof)$/i.test(key)))source=url.href;
+  }catch{}
+  return '<span class="mt-ad-creative-thumb" aria-hidden="true"'+(source?'':' title="Prévia indisponível"')+'>'+
+   '<svg class="mt-ad-creative-placeholder" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-5 4 4 3-3 4 4"/></svg>'+
+   (source?'<img src="'+esc(source)+'" width="42" height="42" alt="" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer">':'')+
+   (source&&row.creative_is_video?'<span class="mt-ad-creative-video" title="Vídeo"><svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor"><path d="M4 2.5v7L9 6z"/></svg></span>':'')+'</span>';
+ }
+ function adNameCell(row,accountName){
+  const label=adDetailButton(row)+'<small>'+esc(accountName)+'</small>';
+  return '<td role="cell" class="mt-ad-name" data-ad-column="name">'+(row.provider==='meta'&&row.level==='ad'?
+   '<div class="mt-ad-creative-name">'+adCreativeThumbnail(row)+'<div class="mt-ad-creative-label">'+label+'</div></div>':label)+'</td>';
+ }
+ document.addEventListener('error',event=>{
+  const img=event.target;
+  if(img.matches?.('.mt-ad-creative-thumb img')){
+   const frame=img.parentElement;
+   frame.title='Prévia indisponível';
+   frame.querySelector('.mt-ad-creative-video')?.remove();
+   img.remove();
+  }
+ },true);
  function metaEditorUrl(row){
   const account=/^act_(\d+)$/.exec(row.account_id);
   if(!account||row.provider!=='meta'||!/^\d+$/.test(row.entity_id))return null;
@@ -507,7 +534,7 @@
  }
  async function ads(){
   const version=requestVersion;
-  const [d,opts,integrations]=await Promise.all([api('/ad-management'),api('/ad-options'),api('/integrations')]);
+  const [d,opts,integrations]=await Promise.all([api('/ad-management'),api('/ad-options',null,{accounts_only:true}),api('/integrations')]);
   if(version!==requestVersion)return '';
   const connected=integrations.filter(i=>adProviders.includes(i.provider)&&i.connected&&!i.account_id.startsWith('oauth:'));
   campaignConnections=connected;
@@ -647,7 +674,7 @@
     const {key,label}=column;
     if(key==='status')return '<td role="cell" class="mt-ad-state" data-ad-column="status">'+adToggle(row,accounts.find(i=>i.account_id===row.account_id))+
      (row.status==='ACTIVE'&&!row.effective_active?'<small>Campanha ou conjunto pausado</small>':'')+'</td>';
-    if(key==='name')return '<td role="cell" class="mt-ad-name" data-ad-column="name">'+adDetailButton(row)+'<small>'+esc(account(row))+'</small></td>';
+    if(key==='name')return adNameCell(row,account(row));
     const value=meta?campaignColumns.formatted(row,column):{text:adFormat(row,key)};
     return '<td role="cell" data-ad-column="'+esc(key)+'" data-label="'+esc(label)+'" title="'+esc(value.text+(value.detail?' · '+value.detail:''))+'">'+esc(value.text)+(value.detail?'<small>'+esc(value.detail)+'</small>':'')+'</td>';
    };
