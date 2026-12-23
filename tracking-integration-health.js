@@ -5,6 +5,8 @@ function integrationHealth(integration={}){
  const code=String(integration.error_code||''),provider=String(integration.provider||'');
  if(!integration.connected)return {kind:'disconnected',label:'Desconectado',reason:'A conexão está desativada.',action:'Reconecte quando quiser retomar as atualizações.'};
  if(provider==='cartpanda'){
+  if(code==='cartpanda_duplicate_store')return {kind:'error',label:'Loja já conectada',reason:'Esta loja Cartpanda pertence a outra integração nesta operação.',action:'Abra Integrações e utilize a conexão original da loja.'};
+  if(code==='cartpanda_store_mismatch')return {kind:'error',label:'Loja diferente',reason:'As credenciais indicam uma loja diferente desta integração.',action:'Autorize a loja correta em Produtos ou crie uma nova integração.'};
   if(integration.cartpanda_sync_requested_at&&!(Date.parse(integration.retry_after_at)>Date.now()))return {kind:'queued',label:'Sincronizando pedidos',reason:'',action:''};
   if(code==='payload_incomplete')return {kind:'temporary',label:'Pedidos em verificação',reason:'A Magemind recebeu dados incompletos de um ou mais pedidos.',action:'A integração segue conectada. A Magemind consulta a Cartpanda novamente e você também pode sincronizar os pedidos por aqui.'};
   if(code==='cartpanda_orders_access_required')return {kind:'error',label:'Leitura de pedidos pendente',reason:'A consulta de pedidos pela API da Cartpanda não está autorizada.',action:'Confira as credenciais da loja em Produtos. O recebimento pelo webhook continua ativo.'};

@@ -1,9 +1,11 @@
 import { cartpandaCredentials, cartpandaProducts, cartpandaDetail, updateCartpandaProduct, CatalogError } from './tracking/cartpanda-catalog.mjs';
-import { encrypt, decrypt, allowReads } from './tracking-runtime.ts';
+import { encrypt, decrypt, allowReads, sha256 } from './tracking-runtime.ts';
 
 export { CatalogError };
 const allowedCurrency = new Set(['BRL', 'USD', 'EUR', 'JPY', 'KWD']);
 const conflict = () => new CatalogError('O catálogo está sendo atualizado. Aguarde e sincronize novamente.');
+const duplicateStore = () => new CatalogError('Esta loja Cartpanda já possui uma integração nesta operação. Use a conexão existente ou reconecte-a em Integrações.');
+const storeIdentity = (slug: string) => sha256('cartpanda:' + slug);
 
 export async function catalogAction(db: any, integration: any, input: any) {
   if (!integration.connected || integration.provider !== 'cartpanda') {
@@ -16,10 +18,32 @@ export async function catalogAction(db: any, integration: any, input: any) {
   const previous = current.data;
   if (previous?.edit_until && Date.parse(previous.edit_until) > Date.now()) throw conflict();
   const isConfig = input.action === 'catalog_connect';
-  if (!previous && !isConfig) throw new CatalogError('Autorize o catálogo da sua loja Cartpanda.');
+  if (!previous?.cipher && !isConfig) throw new CatalogError('Autorize o catálogo da sua loja Cartpanda.');
   const currency = isConfig ? String(input.currency) : previous.currency;
   if (!allowedCurrency.has(currency)) throw new CatalogError('Selecione a moeda usada nos preços da loja.');
   const credentials = isConfig ? cartpandaCredentials(input) : await decrypt(previous.cipher);
+  const storeKey = await storeIdentity(credentials.slug);
+  if (previous?.store_key && previous.store_key !== storeKey) {
+    throw new CatalogError('Esta integração pertence a outra loja Cartpanda. Crie uma nova integração para a nova loja.');
+  }
+  if (isConfig) {
+    // Existing stores created before the identity field was introduced still
+    // have their original encrypted slug. Check them without exposing tokens.
+    if (previous?.cipher && !previous.store_key) {
+      const old = await decrypt(previous.cipher);
+      if (old.slug !== credentials.slug) throw new CatalogError('Esta integração pertence a outra loja Cartpanda. Crie uma nova integração para a nova loja.');
+    }
+    const others = await snapshots().select('integration_id,store_key,cipher')
+      .eq('workspace_id', integration.workspace_id).neq('integration_id', integration.id);
+    if (others.error) throw others.error;
+    for (const other of others.data || []) {
+      if (other.store_key === storeKey) throw duplicateStore();
+      if (!other.store_key && other.cipher) {
+        const legacy = await decrypt(other.cipher).catch(() => null);
+        if (legacy?.slug === credentials.slug) throw duplicateStore();
+      }
+    }
+  }
   const writeIfCurrent = async (fields: Record<string, unknown>, revision: string) => {
     const { data, error } = await snapshots().update(fields)
       .eq('integration_id', integration.id).eq('workspace_id', integration.workspace_id)
@@ -29,24 +53,14 @@ export async function catalogAction(db: any, integration: any, input: any) {
   };
   if (isConfig || input.action === 'catalog_sync') {
     const products = await cartpandaProducts(credentials, currency);
-    const { data: connected, error } = await db.from('tracking_integrations').select('id')
-      .eq('id', integration.id).eq('workspace_id', integration.workspace_id).eq('connected', true).maybeSingle();
-    if (error) throw error;
-    if (!connected) throw new CatalogError('Reconecte a Cartpanda para sincronizar o catálogo.');
-    const revision = crypto.randomUUID();
-    const fields = {
-      products, currency, revision, synced_at: new Date().toISOString(), edit_until: null,
-      allow_edit: isConfig ? input.allow_edit === true : previous.allow_edit
-    };
-    if (isConfig) Object.assign(fields, { cipher: await encrypt(credentials) });
-    if (previous) await writeIfCurrent(fields, previous.revision);
-    else {
-      const { error: failure } = await snapshots().insert({
-        integration_id: integration.id, workspace_id: integration.workspace_id, ...fields
-      });
-      if (failure?.code === '23505') throw conflict();
-      if (failure) throw failure;
-    }
+    const {data:saved,error:failure}=await db.rpc('tracking_publish_cartpanda_catalog',{
+      i:integration.id,g:integration.connection_generation,expected_revision:previous?.revision||null,
+      items:products,cur:currency,editable:isConfig?input.allow_edit===true:previous.allow_edit,
+      c:isConfig?await encrypt(credentials):null,k:storeKey
+    });
+    if(failure?.code==='23505')throw duplicateStore();
+    if(failure)throw failure;
+    if(!saved)throw conflict();
     const before = new Map<string, any>((previous?.products || []).map((item: any) => [item.product_id, item]));
     const after = new Set(products.map(item => item.product_id));
     return {

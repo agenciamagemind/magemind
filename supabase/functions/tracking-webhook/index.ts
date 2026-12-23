@@ -22,7 +22,7 @@ async function confirmCartpandaOrder(db:any,integration:any,orderId:string,manua
  }
 }
 Deno.serve(async(req)=>{
- let source:{db:any,id:string,provider:string}|undefined;
+ let source:{db:any,id:string,provider:string,generation:string}|undefined;
  let persisting=false;
  try{
   guard();
@@ -35,7 +35,16 @@ Deno.serve(async(req)=>{
   if(req.method==='OPTIONS')return json(req,{},204);
   if(req.method!=='POST')return json(req,{error:'POST required'},405);
   const signedRequest=req.clone(),db=service();await checkDatabase(db);const url=new URL(req.url),payload=await body(req),provider=url.searchParams.get('provider');
-  const limit=await db.rpc('consume_security_rate_limit',{p_bucket_key:'tracking-webhook:'+String(url.searchParams.get('integration')||'custom').slice(0,100),p_limit:100,p_window_seconds:60});
+  let customIntegration:any=null;
+  if(provider==='custom'){
+   const bearer=req.headers.get('authorization')?.match(/^Bearer (.{1,300})$/)?.[1];
+   if(bearer){
+    const {data,error}=await db.rpc('tracking_resolve_api_credential',{h:await sha256(bearer)});
+    if(!error)customIntegration=data;
+   }
+  }
+  const bucket=provider==='custom'?customIntegration?.id||'custom-invalid':url.searchParams.get('integration')||'custom';
+  const limit=await db.rpc('consume_security_rate_limit',{p_bucket_key:'tracking-webhook:'+String(bucket).slice(0,100),p_limit:100,p_window_seconds:60});
   if(limit.error||limit.data?.[0]?.allowed!==true)return json(req,{error:'rate_limit'},429);
   if(provider==='collector'){
    const origin=req.headers.get('origin');if(!origin)return json(req,{error:'Origin required'},403);
@@ -44,13 +53,13 @@ Deno.serve(async(req)=>{
    const r=await db.rpc('tracking_collect',{p_key:payload.site_key,p_origin:new URL(origin).hostname,p:cleaned});if(r.error)throw r.error;
    return new Response(JSON.stringify({accepted:true}),{status:202,headers:{'Content-Type':'application/json','Access-Control-Allow-Origin':origin,'Vary':'Origin','Cache-Control':'no-store'}});
   }
-  let id=url.searchParams.get('integration'),event;
+  let id=url.searchParams.get('integration'),event,generation:string;
   if(provider==='custom'){
-   const bearer=req.headers.get('authorization')?.replace(/^Bearer /,'');if(!bearer)return json(req,{error:'Credential required'},401);
-   const {data,error}=await db.rpc('tracking_resolve_api_credential',{h:await sha256(bearer)});if(error||!data)return json(req,{error:'Invalid credential'},401);id=data.id;source={db,id:data.id,provider};event=normalizeCustom(payload);
+   if(!customIntegration)return json(req,{error:'Invalid credential'},401);
+   id=customIntegration.id;generation=customIntegration.connection_generation;source={db,id:customIntegration.id,provider,generation};event=normalizeCustom(payload);
   }else{
    if(!id||!checkoutProviders.includes(provider||''))return json(req,{error:'Invalid integration'},400);
-   const {row,secrets}=await credential(db,id);if(row.integration.provider!==provider)return json(req,{error:'Provider mismatch'},403);
+   const {row,secrets}=await credential(db,id);if(row.integration.provider!==provider)return json(req,{error:'Provider mismatch'},403);generation=row.integration.connection_generation;
    if(secrets.webhook_only===true){
     if(!await verifyWebhook(provider,signedRequest,payload,secrets))return json(req,{error:'Invalid webhook credential'},401);
     // Private delivery verification never creates a receipt, buyer or order.
@@ -59,16 +68,16 @@ Deno.serve(async(req)=>{
      const keys=(o:any)=>o&&typeof o==='object'?Object.keys(o):[];
      const dates=Object.fromEntries(['created_at','updated_at','approved_date','refunded_at'].map(k=>[k,/^[0-9TZ: .+\-]+$/.test(String(payload[k]))?String(payload[k]).slice(0,40):null]));
      const report={received:true,at:new Date().toISOString(),financial_event_recorded:false,validation,dates,fields:keys(payload),commissions:keys(payload.Commissions),product:keys(payload.Product),tracking:keys(payload.TrackingParameters),provider_headers:Array.from(req.headers.keys()).filter(k=>/kiwify/i.test(k))};
-     await db.from('tracking_integrations').update({sync_cursor:{webhook_verification:report}}).eq('id',id);return json(req,report,200);
+     await db.from('tracking_integrations').update({sync_cursor:{...(row.integration.sync_cursor||{}),webhook_verification:report}}).eq('id',id).eq('connection_generation',generation).eq('connected',true);return json(req,report,200);
     }
-    source={db,id,provider};
+    source={db,id,provider,generation};
     const confirmCartpanda=async()=>{
      persisting=true;
      allowReads();
      const status=await queueCartpandaConfirmation(db,row.integration,payload);
      if(status==='orders_access_required'){
       persisting=false;
-      const missing=await db.rpc('tracking_internal_status',{i:id,p_code:'cartpanda_orders_access_required'});
+      const missing=await db.rpc('tracking_checkout_status',{i:id,g:generation,p_code:'cartpanda_orders_access_required'});
       if(missing.error)throw missing.error;
       return json(req,{error:'Cartpanda order API credentials required'},422);
      }
@@ -104,12 +113,12 @@ Deno.serve(async(req)=>{
     }
    }else if(provider==='hotmart'){
     if(!await checkoutAdapters.hotmart.verifyRequest(req,secrets))return json(req,{error:'Invalid Hottok'},401);
-    source={db,id,provider};
+    source={db,id,provider,generation};
     event=normalizeHotmart(payload,{...secrets,isTest:false});
    }else{
     allowReads();if(!await constantEqual(url.searchParams.get('ingress_key'),secrets.ingressToken)&&!await checkoutAdapters.custom.verifyRequest(req,{token:secrets.ingressToken}))return json(req,{error:'Ingress credential required'},401);
     const orderId=String(payload.order_id||payload.id||'');if(!orderId||orderId.length>200)throw new Error('Order ID required');
-    source={db,id,provider};
+    source={db,id,provider,generation};
     persisting=true;
     const verified=await checkoutAdapters.kiwify.fetchOrder(orderId,secrets);
     persisting=false;
@@ -125,19 +134,20 @@ Deno.serve(async(req)=>{
   // existing durable jobs retry processing if this worker is interrupted.
   const batch=await Promise.all(events.map(async e=>({event:e,hash:await sha256(JSON.stringify(e))})));
   persisting=true;
-  const ingested=await db.rpc('tracking_ingest_batch',{i:id,events:batch});if(ingested.error)throw ingested.error;
+  const ingested=await db.rpc('tracking_ingest_checkout_batch',{i:id,g:generation,events:batch});if(ingested.error)throw ingested.error;
   const receipts=ingested.data;
+  if(!receipts)return json(req,{error:'Connection changed or removed'},409);
   const process=async()=>{for(const r of receipts){const result=await db.rpc('tracking_process_receipt',{r});if(result.error)console.error('tracking-webhook processing queued:',result.error.code||'retry');}};
   const background=(globalThis as any).EdgeRuntime;
   if(background?.waitUntil)background.waitUntil(process().catch(()=>console.error('tracking-webhook processing queued')));else await process();
-  if(provider!=='cartpanda')await db.from('tracking_integrations').update({error_code:null}).eq('id',id).in('error_code',['payload_incomplete','sync_failed']);
+  if(provider!=='cartpanda')await db.from('tracking_integrations').update({error_code:null}).eq('id',id).eq('connection_generation',generation).eq('connected',true).in('error_code',['payload_incomplete','sync_failed']);
   return json(req,{receipt_id:receipts[0],...(receipts.length>1?{receipt_ids:receipts}:{}),processing:'queued'},202);
  }catch(error){
   const code=persisting?'sync_failed':'payload_incomplete';
   console.error('tracking-webhook rejected:',source?.provider||'request',source?.id||'',persisting?'retryable':error?.code||'validation');
   if(source){
    try{
-    const problem=await source.db.rpc('tracking_internal_status',{i:source.id,p_code:code});
+    const problem=await source.db.rpc('tracking_checkout_status',{i:source.id,g:source.generation,p_code:code});
     if(problem.error)console.error('tracking-webhook incident unavailable:',problem.error.code||'failure');
    }catch{console.error('tracking-webhook incident unavailable');}
   }

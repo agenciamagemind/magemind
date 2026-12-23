@@ -5,7 +5,8 @@ export function notificationMessage(category,order={},hidden=false){
  const title=notificationTitles[category]||'Atualização do pedido';
  const value=['refund','chargeback'].includes(category)?order.refund_minor:order.gross_minor;
  const amount=!hidden&&value!=null&&order.currency?new Intl.NumberFormat('pt-BR',{style:'currency',currency:order.currency}).format(Number(value)/10**Number(order.amount_scale??2)):null;
- return {title,body:hidden?'Valor oculto':amount?'Valor: '+amount:''};
+ const body=hidden?'Valor oculto':amount?'Valor: '+amount:'';
+ return {title,body:[body,order.integration_name].filter(Boolean).join(' · ')};
 }
 export function notificationPush(delivery,origin){
  const url=new URL('/',origin);url.searchParams.set('workspace',delivery.workspace_id);

@@ -47,7 +47,17 @@ export async function credential(db:any,id:string){
  if(error)throw error;
  if(!data||data.revoked_at)throw new Error('Credential revoked');
  let secrets=data.cipher?await decrypt(data.cipher):{};
- if(data.integration.provider==='kiwify'&&secrets.client_secret&&(!secrets.token_expires_at||secrets.token_expires_at<Date.now()+60000)){secrets=await refreshKiwify(secrets);const saved=await db.rpc('tracking_internal_save_credential',{i:id,p_cipher:await encrypt(secrets),p_hash:null});if(saved.error)throw saved.error;}
+ if(data.integration.provider==='kiwify'&&secrets.client_secret&&(!secrets.token_expires_at||secrets.token_expires_at<Date.now()+60000)){
+  secrets=await refreshKiwify(secrets);
+  const saved=await db.rpc('tracking_refresh_checkout_credential',{i:id,g:data.integration.connection_generation,r:data.revision,c:await encrypt(secrets)});
+  if(saved.error)throw saved.error;
+  if(!saved.data){
+   const current=await db.rpc('tracking_internal_credential',{i:id});
+   if(current.error)throw current.error;
+   if(!current.data?.cipher||current.data.revoked_at||current.data.integration.connection_generation!==data.integration.connection_generation)throw new Error('Credential revoked');
+   return {row:current.data,secrets:await decrypt(current.data.cipher)};
+  }
+ }
  return {row:data,secrets};
 }
 export async function requireMember(client:any,w:string,userId:string,write=false){

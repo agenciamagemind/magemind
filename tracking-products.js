@@ -9,6 +9,7 @@
  const active=(workspace)=>$('pg-products').classList.contains('active')&&workspace===window.MagemindTrackingProducts.workspace;
  const error='<p class="mt-form-error wide" role="alert" hidden></p>';
  let items=[],sources=[],workspace=null,syncing=false,syncMessage='';
+ const authorized=source=>source.authorized??Boolean(source.synced_at);
  function onPage(ctx){return workspace===ctx.state.workspace&&$('pg-products').classList.contains('active');}
  function image(row,esc){
   return '<span class="mt-product-image">'+box+(/^https:\/\//i.test(row.image_url||'')?
@@ -18,7 +19,7 @@
  function card(row,index,ctx){
   const {esc,money,button,brand,canWrite}=ctx;
   const cost=row.cost_minor==null?'Custo a configurar':'Custo por unidade · '+money(row.cost_minor,row.currency);
-  const origin=brand.name(row.provider)+(row.store?' · '+row.store:'');
+  const origin=brand.name(row.provider)+(row.store?' · '+row.store:'')+(row.connected===false?' · Histórico':'');
   const compare=row.compare_minor>row.price_minor?'<del>'+esc(money(row.compare_minor,row.currency))+'</del>':'';
   return '<li class="mt-product-card"><div class="mt-product-ident">'+image(row,esc)+'<div><small class="mt-product-origin">'+esc(origin)+'</small><h2>'+esc(row.name)+'</h2>'+
    '<small>'+esc(row.sku?'SKU '+row.sku:'ID '+row.product_id)+'</small></div></div>'+
@@ -45,7 +46,7 @@
     'Escolha seu checkout, gateway de pagamento ou API de pedidos para trazer seus produtos e configurar o custo de cada um.',
     integrationsButton);
   }
-  const needsAuthorization=sources.some(s=>!s.synced_at);
+  const needsAuthorization=sources.some(s=>!authorized(s));
   const hint=needsAuthorization?'Autorize a Cartpanda para importar fotos, preços e produtos sem pedidos.':
    'Os produtos de integrações sem catálogo são identificados pelos pedidos recebidos.';
   const emptyDescription=needsAuthorization?'Autorize o catálogo da loja conectada ou aguarde os primeiros pedidos.':
@@ -77,8 +78,8 @@
  function sourceDialog(ctx){
   ctx.modal('Catálogo Cartpanda','<div class="mt-catalog-connections">'+sources.map(store=>
    '<div><span>'+ctx.brand.logo('cartpanda')+'</span><div><strong>'+ctx.esc(store.name)+'</strong><small>'+
-   (store.synced_at?'Última sincronização '+ctx.esc(ctx.dt(store.synced_at)):'Aguardando autorização do catálogo')+'</small></div>'+
-   ctx.button(store.synced_at?'Reconfigurar':'Autorizar','catalog-connect','data-id="'+ctx.esc(store.id)+'"')+'</div>').join('')+'</div>');
+   (authorized(store)?'Última sincronização '+ctx.esc(ctx.dt(store.synced_at)):'Aguardando autorização do catálogo')+'</small></div>'+
+   ctx.button(authorized(store)?'Reconfigurar':'Autorizar','catalog-connect','data-id="'+ctx.esc(store.id)+'"')+'</div>').join('')+'</div>');
  }
  function priceInput(name,label,value,scale){
   const decimal=value==null?'':(value/10**scale).toFixed(scale).replace('.',',');
@@ -99,14 +100,14 @@
    syncing=true;syncMessage='Sincronizando produtos…';
    if($('catalog-status'))$('catalog-status').textContent=syncMessage;
    try{
-    const stores=sources.filter(s=>s.synced_at);
+    const stores=sources.filter(authorized);
     const results=await Promise.allSettled(stores.map(s=>ctx.edge('catalog_sync',{integration:s.id})));
     if(!onPage(ctx)||ctx.state.workspace!==w)return;
     const messages=results.map((result,i)=>result.status==='fulfilled'?
      stores[i].name+' · Novos '+result.value.added+', atualizados '+result.value.updated+', removidos '+result.value.removed+'.':
      stores[i].name+' · '+(result.reason?.message||'A sincronização falhou.'));
     syncMessage=['Produtos dos pedidos recebidos atualizados.',...messages,
-     sources.some(s=>!s.synced_at)?'Autorize o catálogo das lojas pendentes para trazer todos os produtos da Cartpanda.':''].filter(Boolean).join(' ');
+     sources.some(s=>!authorized(s))?'Autorize o catálogo das lojas pendentes para trazer todos os produtos da Cartpanda.':''].filter(Boolean).join(' ');
    }finally{
     if(workspace===w)syncing=false;
    }
@@ -118,7 +119,7 @@
   if(name==='catalog-cost'){
    const rules=await ctx.api('/costs');
    if(!onPage(ctx)||ctx.state.workspace!==w)return;
-   const current=rules.filter(r=>!r.archived_at&&!r.effective_until&&r.category==='product'&&r.product_id===row.product_id&&r.provider===row.provider&&r.currency===row.currency).at(-1);
+   const current=rules.filter(r=>!r.archived_at&&!r.effective_until&&r.category==='product'&&r.product_id===row.product_id&&r.provider===row.provider&&r.currency===row.currency&&(r.integration_id||null)===(row.integration_id||null)).at(-1);
    return ctx.costForm(current,null,row);
   }
   if(name==='catalog-edit'&&row.editable){

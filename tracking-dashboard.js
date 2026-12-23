@@ -105,7 +105,7 @@
  function ranking(rows,kind){
   if(!rows?.length)return '<div class="md-empty">Nenhuma venda no período</div>';
   const max=Math.max(1,...rows.map(r=>Number(r.amount_minor||0)));
-  return '<div class="md-widget-list md-ranking">'+rows.map(r=>'<div data-widget-row><div class="md-rank-label"><span>'+esc(kind==='sources'?sourceName(r.label):r.label)+'</span><strong>'+esc(ctx.money(r.amount_minor))+'</strong></div><div class="md-rank-track"><i style="width:'+Math.max(1,Number(r.amount_minor)/max*100)+'%"></i></div><small>'+number(r.count)+' '+(kind==='products'?'unidades':'vendas')+'</small></div>').join('')+'</div>';
+  return '<div class="md-widget-list md-ranking">'+rows.map(r=>'<div data-widget-row><div class="md-rank-label"><span>'+esc(kind==='sources'?sourceName(r.label):r.label)+'</span><strong>'+esc(ctx.money(r.amount_minor))+'</strong></div><div class="md-rank-track"><i style="width:'+Math.max(1,Number(r.amount_minor)/max*100)+'%"></i></div><small>'+number(r.count)+' '+(kind==='products'?'unidades':'vendas')+(kind==='products'&&r.store?' · '+esc(r.store):'')+'</small></div>').join('')+'</div>';
  }
  function payments(details=false){
   const rows=data.payments||[];

@@ -26,11 +26,11 @@
  const notificationTitles={pending:'Venda pendente!',sale:'Venda aprovada!',renewal:'Renovação aprovada!',refused:'Venda recusada!',cancelled:'Venda cancelada!',refund:'Venda estornada!',chargeback:'Chargeback registrado!',disputed:'Venda em disputa!',failure:'Integração requer atenção'};
  const failureCopy=n=>window.MagemindIntegrationHealth.integrationNotification(n);
  const notificationTitle=n=>n.category==='failure'?failureCopy(n).title:notificationTitles[n.category]||'Atualização do pedido';
- const notificationBody=n=>n.category==='failure'?failureCopy(n).body:n.hide_amount?'Valor oculto':n.gross_minor==null?'':'Valor: '+money(['refund','chargeback'].includes(n.category)?n.refund_minor:n.gross_minor,n.currency,n.amount_scale);
+ const notificationBody=n=>n.category==='failure'?failureCopy(n).body:[n.hide_amount?'Valor oculto':n.gross_minor==null?'':'Valor: '+money(['refund','chargeback'].includes(n.category)?n.refund_minor:n.gross_minor,n.currency,n.amount_scale),n.order_integration_name].filter(Boolean).join(' · ');
  const notificationPreferences=[['pending','Pedidos pendentes'],['sales','Vendas aprovadas'],['renewals','Renovações'],['refusals','Pagamentos recusados'],['cancellations','Pedidos cancelados'],['refunds','Reembolsos'],['chargebacks','Chargebacks'],['disputes','Pagamentos em disputa'],['failures','Falhas de integração'],['hide_amount','Ocultar valores nos avisos']];
  let setup=null,costRules=[],costProducts=[],costHistory=false,celebrating=false,welcomePending=null,sessionStarted=Date.now(),onboardingExpanded=false;
  const day=timestamp=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date(timestamp));
- const state={workspace:null,tab:'overview',preset:'week',...periods.range('week'),currency:'BRL',page:1,status:'',provider:'',channel:'',payment:'',search:'',orderSort:'newest'};
+ const state={workspace:null,tab:'overview',preset:'week',...periods.range('week'),currency:'BRL',page:1,status:'',provider:'',integration:'',channel:'',payment:'',search:'',orderSort:'newest'};
  function campaignView(provider){
   const key=state.workspace+':'+provider;
   if(!adViews.has(key))adViews.set(key,{level:'campaign',sort:'spend_minor',direction:'desc',parent:'',account:'',accountIds:[],delivery:'',checked:new Set(),nodes:[],visible:[],accounts:[]});
@@ -59,7 +59,7 @@
   return new Map(reports);
  }
  let costFlow=null,filterTimer=0,adDetailRequest=0;
- connections.configure({modal,brand,state,render,toast,api,configureFee});
+ connections.configure({modal,brand,state,render,toast,api,configureFee,dt:value=>dt(value),canManageCheckout:()=>!observer()&&['owner','admin'].includes(workspace()?.role)});
  const workspace=()=>workspaces.find(w=>w.id===state.workspace);
  const observer=()=>window.trackingObserver?.()===true;
  const money=(n,currency=state.currency,amountScale=scale[currency])=>n==null?'Indisponível':new Intl.NumberFormat('pt-BR',{style:'currency',currency}).format(Number(n)/10**amountScale);
@@ -68,7 +68,7 @@
  const dateLabel=value=>String(value||'').slice(0,10).split('-').reverse().join('/');
  function toast(message,type){window.toast(message,type);}
  function persist(){if(user){const {search,...safe}=state;localStorage.setItem('mm_tracking_state_'+user.user_id,JSON.stringify(safe));}}
- function clear(){clearTimeout(filterTimer);filterTimer=0;adViews.clear();metaReports.clear();restoreTrackingToolbar();requestVersion++;renderedScope='';pendingData=false;syncFingerprint='';closePeriod();window.MagemindDashboard.clear();onboardingExpanded=false;window.MagemindTrackingBackend?.subscribe(null,()=>{});user=null;workspaces=[];setup=null;costRules=[];costProducts=[];costFlow=null;welcomePending=null;state.workspace=null;state.search='';state.preset='week';Object.assign(state,periods.range('week'));notificationIds.clear();notificationScope=null;$('tracking-content').replaceChildren();$('tracking-notifications-mount')?.replaceChildren();$('tracking-module').hidden=true;$('dialog-content').replaceChildren();$('tracking-dialog').close();}
+ function clear(){clearTimeout(filterTimer);filterTimer=0;adViews.clear();metaReports.clear();restoreTrackingToolbar();requestVersion++;renderedScope='';pendingData=false;syncFingerprint='';closePeriod();window.MagemindDashboard.clear();onboardingExpanded=false;window.MagemindTrackingBackend?.subscribe(null,()=>{});user=null;workspaces=[];setup=null;costRules=[];costProducts=[];costFlow=null;welcomePending=null;state.workspace=null;state.search='';state.provider='';state.integration='';state.status='';state.channel='';state.payment='';state.preset='week';Object.assign(state,periods.range('week'));notificationIds.clear();notificationScope=null;$('tracking-content').replaceChildren();$('tracking-notifications-mount')?.replaceChildren();$('tracking-module').hidden=true;$('dialog-content').replaceChildren();$('tracking-dialog').close();}
  async function api(route,data,params={}){
   if(window.MagemindTrackingBackend)return window.MagemindTrackingBackend.call(route,data,params,state);
   const u=new URL(cfg.apiBase+route,location.origin);
@@ -87,7 +87,7 @@
   const dialog=$('tracking-dialog');
   $('dialog-title').textContent=title;
   $('dialog-content').innerHTML=html;
-  dialog.classList.toggle('mm-glass',Boolean(dialog.querySelector('.mt-connections-panel,.mt-payment-fee,.mt-account-picker,.mt-order-detail,.mt-ad-detail,.mt-column-editor,.mt-manager-dialog,.mm-meta-platform,.mm-meta-start,.mm-meta-editor,[data-form=cost]')));
+  dialog.classList.toggle('mm-glass',Boolean(dialog.querySelector('.mt-connections-panel,.mt-checkout-form,.mt-checkout-confirm,.mt-checkout-credential,.mt-payment-fee,.mt-account-picker,.mt-order-detail,.mt-ad-detail,.mt-column-editor,.mt-manager-dialog,.mm-meta-platform,.mm-meta-start,.mm-meta-editor,[data-form=cost]')));
   dialog.scrollTop=0;
   if(dialog.open)window.focusDialogSurface(dialog);
   else window.openAccessibleDialog(dialog);
@@ -127,21 +127,28 @@
   const selected=Array.isArray(value)?value:[value];
   return '<label>'+label+'<select id="'+id+'" '+attributes+'>'+options.map(([k,v])=>'<option value="'+esc(k)+'" '+(selected.includes(k)?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>';
  };
- function ordersFilters(){
+ function ordersFilters(integrations=[]){
   const compact=!observer();
+  const checkouts=[['','Todos'],...['custom',...checkoutProviders].flatMap(provider=>{
+    const rows=compact?integrations.filter(row=>row.provider===provider):[];
+    const label=provider==='custom'?'API própria':brand.name(provider);
+    if(rows.length===1)return [[provider,label+' · '+rows[0].name]];
+    return [[provider,label+(rows.length>1?' · todas':'' )],...rows.map(row=>['integration:'+row.id,label+' · '+row.name+(row.connected?'':' (histórico)')])];
+  })];
   return '<div class="filters'+(compact?' mt-compact-filters mt-order-filters':'')+'">'+
    '<label class="search"><input id="tracking-search" type="search" inputmode="search" autocomplete="off" aria-label="Buscar pedidos" value="'+esc(state.search)+'" placeholder="Pedido, produto ou comprador"></label>'+
-   select('filter-status','Status',[['','Todos'],...Object.entries(statusLabel)],state.status)+select('filter-provider','Checkout',[['','Todos'],['custom','API própria'],...checkoutProviders.map(p=>[p,brand.name(p)])],state.provider)+select('filter-channel','Origem',[['','Todas'],...Object.entries(brand.sourceNames)],state.channel)+select('filter-payment','Pagamento',[['','Todos'],['PIX','Pix'],['CREDIT_CARD','Cartão'],['DEBIT_CARD','Débito'],['BOLETO','Boleto']],state.payment)+
+   select('filter-status','Status',[['','Todos'],...Object.entries(statusLabel)],state.status)+select('filter-provider','Checkout',checkouts,state.integration?'integration:'+state.integration:state.provider)+select('filter-channel','Origem',[['','Todas'],...Object.entries(brand.sourceNames)],state.channel)+select('filter-payment','Pagamento',[['','Todos'],['PIX','Pix'],['CREDIT_CARD','Cartão'],['DEBIT_CARD','Débito'],['BOLETO','Boleto']],state.payment)+
    (compact?'<div class="mt-filter-actions">'+button('Exportar pedidos','export')+'</div>':button('Filtrar','filter','',true))+'</div>';
  }
  const paymentLabel=method=>({CREDIT_CARD:'Cartão',DEBIT_CARD:'Débito',PIX:'Pix',BOLETO:'Boleto'}[method]||method||'—');
+ const orderSource=o=>[brand.name(o.provider),o.integration_name].filter((value,index,values)=>value&&values.indexOf(value)===index).join(' · ');
  function orderCards(rows,admin=false){
   return '<ul class="mt-order-cards">'+rows.map(o=>{
    const created=o.created_at?dt(o.created_at):'Data indisponível';
    const attrs=' data-id="'+esc(o.id)+'"'+(admin?' data-workspace="'+esc(o.workspace_id)+'"':'');
    const buyer=o.buyer_name||'Comprador não informado';
-   return '<li><button type="button" class="mt-order-card" data-action="'+(admin?'admin-order':'order')+'"'+attrs+' aria-label="'+esc('Abrir pedido '+o.external_id+', '+buyer)+'">'+
-    '<span class="mt-order-card-main"><strong>'+esc(buyer)+'</strong><small>'+esc(brand.name(o.provider))+' · #'+esc(o.external_id)+'</small></span>'+
+   return '<li><button type="button" class="mt-order-card" data-action="'+(admin?'admin-order':'order')+'"'+attrs+' aria-label="'+esc('Abrir pedido '+o.external_id+', '+buyer+', '+orderSource(o))+'">'+
+    '<span class="mt-order-card-main"><strong>'+esc(buyer)+'</strong><small title="'+esc(orderSource(o))+'">'+esc(orderSource(o))+' · #'+esc(o.external_id)+'</small></span>'+
     '<span class="mt-order-card-value"><strong>'+esc(money(o.gross_minor,o.currency,o.amount_scale))+'</strong>'+orderPill(o)+'</span>'+
     '<span class="mt-order-card-meta">'+esc([admin?o.client_name:null,o.payment_method?paymentLabel(o.payment_method):null,created,o.renewal?'Renovação':null].filter(Boolean).join(' · '))+'</span>'+
     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button></li>';
@@ -274,7 +281,7 @@
   renderedScope=scope;
   try{const uid=DB.me.id;if(observer()){
    $('tracking-workspace-label').style.display='none';$('tracking-toolbar').removeAttribute('inert');$('tracking-toolbar').querySelector('.period-label').textContent='Acompanhamento das operações';
-   const html=await window.MagemindTrackingAdmin.render({state,api,esc,money,dt,brand,button,select,table,pill,paginate,ads,ordersFilters,orderCards,detail,modal,render,goTo,setCatalog:rows=>{workspaces=rows;},catalog:()=>workspaces,selectOperation:op=>{state.workspace=op?.id||null;state.admin_workspace=op?.id||null;state.simulation_only=op?.simulation_only===true;state.search='';state.status='';state.provider='';state.page=1;}});
+   const html=await window.MagemindTrackingAdmin.render({state,api,esc,money,dt,brand,button,select,table,pill,paginate,ads,ordersFilters,orderCards,detail,modal,render,goTo,setCatalog:rows=>{workspaces=rows;},catalog:()=>workspaces,selectOperation:op=>{state.workspace=op?.id||null;state.admin_workspace=op?.id||null;state.simulation_only=op?.simulation_only===true;state.search='';state.status='';state.provider='';state.integration='';state.page=1;}});
    if(version===requestVersion&&DB.me?.id===uid){replaceContent(el,html);pendingData=false;syncFingerprint='';syncStatus(version).catch(()=>{});}return;
   }const status=(options.campaignSearch||options.orderUpdate)&&setup?setup:await api('/onboarding');if(version!==requestVersion||DB.me?.id!==uid)return;setup=status;const html=await ({overview,orders,products:productList,ads,integrations,settings})[state.tab]();if(version!==requestVersion||DB.me?.id!==uid||state.tab==='overview'&&window.MagemindDashboard.isEditing()||options.orderUpdate&&!ordersIdle())return;replaceContent(el,html);pendingData=false;syncFingerprint='';syncStatus(version).catch(()=>{});if(state.tab==='overview')window.MagemindDashboard.mount();$('tracking-toolbar').toggleAttribute('inert',Boolean(el.querySelector('.mt-connection-gate')));maybeCelebrate();}
   catch(e){if(version===requestVersion&&user&&!options.orderUpdate)replaceContent(el,'<div class="error-state"><h2>Não foi possível carregar</h2><p>'+esc(e.message)+'</p>'+button('Tentar novamente','refresh')+'</div>');if(options.propagate)throw e;}
@@ -322,7 +329,7 @@
   try{if(await ready()&&!observer()&&['overview','ads'].includes(state.tab)&&state.workspace&&window.MagemindTrackingBackend?.edge)await window.MagemindTrackingBackend.edge({action:'queue_ads_sync',workspace:state.workspace});await render();}
   catch(e){if(options.propagate)throw e;toast(e.message);}finally{refreshingAds=false;$('tracking-refresh').removeAttribute('aria-busy');$('tracking-refresh').disabled=false;}
  }
- function route(page){adDetailRequest++;$('mobile-track-export').hidden=true;$('mobile-track-connections').hidden=true;closePeriod();clearTimeout(filterTimer);filterTimer=0;if(page!=='dashboard'&&page!=='campaigns')restoreTrackingToolbar();if(page!=="dashboard")window.MagemindDashboard.leave();if(!window.trackingEnabled()||observer()&&['settings','dashboard','products'].includes(page)){$('tracking-module').hidden=true;return;}const tab=Object.keys(routes).find(k=>routes[k]===page);requestVersion++;if(!tab){$('tracking-module').hidden=true;return;}if(state.tab!==tab){campaignToolbarScope='';state.page=1;state.search='';state.provider='';state.status='';if(observer()){state.admin_workspace=null;state.workspace=null;state.admin_sort=tab==='ads'?'spend':'newest';}}state.tab=tab;render();}
+ function route(page){adDetailRequest++;$('mobile-track-export').hidden=true;$('mobile-track-connections').hidden=true;closePeriod();clearTimeout(filterTimer);filterTimer=0;if(page!=='dashboard'&&page!=='campaigns')restoreTrackingToolbar();if(page!=="dashboard")window.MagemindDashboard.leave();if(!window.trackingEnabled()||observer()&&['settings','dashboard','products'].includes(page)){$('tracking-module').hidden=true;return;}const tab=Object.keys(routes).find(k=>routes[k]===page);requestVersion++;if(!tab){$('tracking-module').hidden=true;return;}if(state.tab!==tab){campaignToolbarScope='';state.page=1;state.search='';state.provider='';state.integration='';state.status='';if(observer()){state.admin_workspace=null;state.workspace=null;state.admin_sort=tab==='ads'?'spend':'newest';}}state.tab=tab;render();}
  async function overview(){
   const uid=user.user_id,w=state.workspace,[data,series]=await Promise.all([api('/dashboard'),api('/revenue-series')]);data.revenue_series=series;
   if(user?.user_id!==uid||state.workspace!==w||window.MagemindDashboard.isEditing())return '';
@@ -345,11 +352,11 @@
   const order=select('orders-sort','<span class="sr-only">Ordenar pedidos</span>',
    [['newest','Mais recentes primeiro'],['oldest','Mais antigos primeiro']],state.orderSort,'data-trigger-label="Ordem"');
   const rows=data.rows.length?orderCards(data.rows)+table(['Pedido / checkout','Comprador','Status','Pagamento','Valor','Origem','Criado',''],data.rows.map(o=>
-   '<tr><td>'+esc(o.external_id)+'<small>'+esc(brand.name(o.provider))+'</small></td><td>'+esc(o.buyer_name||'Não informado')+'</td><td>'+orderPill(o)+(o.renewal?' <small>Renovação</small>':'')+'</td><td>'+esc(paymentLabel(o.payment_method))+'</td><td>'+money(o.gross_minor,o.currency,o.amount_scale)+'</td><td>'+esc(brand.source(o.channel))+'</td><td>'+dt(o.created_at)+'</td><td>'+button('Detalhes','order','data-id="'+esc(o.id)+'"')+'</td></tr>'))+paginate(data.total,36):
+   '<tr><td>'+esc(o.external_id)+'<small>'+esc(orderSource(o))+'</small></td><td>'+esc(o.buyer_name||'Não informado')+'</td><td>'+orderPill(o)+(o.renewal?' <small>Renovação</small>':'')+'</td><td>'+esc(paymentLabel(o.payment_method))+'</td><td>'+money(o.gross_minor,o.currency,o.amount_scale)+'</td><td>'+esc(brand.source(o.channel))+'</td><td>'+dt(o.created_at)+'</td><td>'+button('Detalhes','order','data-id="'+esc(o.id)+'"')+'</td></tr>'))+paginate(data.total,36):
    '<p>Nenhum pedido encontrado. Ajuste a busca ou os filtros.</p>';
-  return ordersFilters()+'<section class="panel mt-order-list"><div class="panel-head"><h2>Todos os pedidos</h2>'+order+'</div><div class="panel-body">'+rows+'</div></section>';
+  return ordersFilters(data.integrations||[])+'<section class="panel mt-order-list"><div class="panel-head"><h2>Todos os pedidos</h2>'+order+'</div><div class="panel-body">'+rows+'</div></section>';
  }
- const orderQuery=()=>({search:state.search,status:state.status,provider:state.provider,channel:state.channel,payment:state.payment,sort:state.orderSort});
+ const orderQuery=()=>({search:state.search,status:state.status,provider:state.provider,integration:state.integration,channel:state.channel,payment:state.payment,sort:state.orderSort});
 
  const adLevels={campaign:['Campanhas','Campanha'],group:['Conjuntos / grupos','Conjunto / grupo'],ad:['Anúncios','Anúncio']};
  const adKey=row=>row.account_id+':'+row.entity_id;
@@ -658,29 +665,6 @@
   }))).join('');
   return groups;
  }
- function integrationRecord(i){
-  const p=i.provider,checkout=checkoutProviders.includes(p);
-  const health=window.MagemindIntegrationHealth.integrationHealth(i);
-  const problem=!['healthy','queued','disconnected'].includes(health.kind);
-  const status=problem||health.kind==='queued'?health.label:!i.connected?'Desconectado':checkout&&!i.last_received_at?'Aguardando pedidos':'Conectado';
-  const attrs='data-id="'+esc(i.id)+'"';
-  const reconnect='data-provider="'+esc(p)+'"';
-  const access=checkout?button('Ver webhook','webhook-details',attrs):p==='custom'?button('Credencial da API','token',attrs):button('Sincronizar','sync',attrs);
-  const syncOrders=p==='cartpanda'?button(health.kind==='queued'?'Sincronizando…':'Sincronizar pedidos','checkout-sync',attrs+(health.kind==='queued'?' disabled':'')):'';
-  return '<div class="list-row"><span>'+esc(i.name||brand.name(p))+'<small><br>'+esc(checkout?'Último pedido recebido: ':'Última atualização: ')+
-   dt(i.last_received_at||i.last_sync_at)+'</small></span>'+pill(status)+'</div>'+
-   (problem?'<div class="mt-integration-diagnostic" role="status"><strong>'+esc(health.reason)+'</strong><p>'+esc(health.action)+'</p></div>':'')+
-   '<div class="actions">'+(i.connected?syncOrders+access+(health.kind==='authorization'?button('Renovar acesso','connect',reconnect):'')+
-    button('Desconectar','disconnect',attrs):button('Reconectar','connect',reconnect))+'</div>';
- }
- async function checkoutConnection(provider){
-  if(!checkoutProviders.includes(provider))return;
-  const w=state.workspace;
-  const rows=(await api('/integrations')).filter(i=>i.provider===provider);
-  if(state.workspace!==w||state.tab!=='integrations')return;
-  if(!rows.length)throw Error('A conexão deste checkout não está disponível.');
-  modal(brand.name(provider),'<div class="mt-connections-panel mt-checkout-detail">'+rows.map(integrationRecord).join('')+'</div>');
- }
  async function watchCheckoutSync(id,scope,initiatingUser){
   const active=()=>user===initiatingUser&&state.workspace===scope&&state.tab==='integrations'&&!$('tracking-module').hidden;
   const deadline=Date.now()+240000;
@@ -692,7 +676,7 @@
    if(!active())return;
    if(current&&window.MagemindIntegrationHealth.integrationHealth(current).kind==='queued')continue;
    await render();
-   if(active()&&$('tracking-dialog').open&&$('dialog-content').querySelector('.mt-checkout-detail [data-action="checkout-sync"]'))await checkoutConnection('cartpanda');
+   if(active()&&$('tracking-dialog').open&&$('dialog-content').querySelector('.mt-checkout-hub[data-provider="cartpanda"]'))await connections.checkoutHub('cartpanda');
    return;
   }
  }
@@ -703,13 +687,8 @@
    const heading='<div class="mt-integration-brand">'+brand.logo(p)+'<h3>'+brand.name(p)+'</h3></div>';
    if(p==='meta')return '<article class="integration-card mt-integration-meta">'+heading+connections.metaIntegrationCard(rows,['owner','admin'].includes(workspace()?.role))+'</article>';
    if(!checkout&&p!=='custom')return '<article class="integration-card mt-integration-'+p+'">'+heading+'<div class="actions"><span class="mt-integration-soon">Em breve</span></div></article>';
-   const attrs='data-provider="'+esc(p)+'"';
-   const body=rows.length?rows.map(integrationRecord).join(''):'<div class="actions">'+button('Conectar','connect',attrs,true)+'</div>';
-   const compact=rows.some(i=>i.connected)?button('Gerenciar','checkout-connection',attrs):
-    rows.length?button('Reconectar','connect',attrs):button('Conectar','connect',attrs,true);
-   return '<article class="integration-card mt-integration-'+p+'">'+heading+
-    (checkout?'<div class="mt-checkout-full">'+body+'</div><div class="mt-checkout-compact">'+compact+'</div>':
-     '<p>Pedidos enviados pela API da sua operação.</p>'+body)+'</article>';
+   return '<article class="integration-card mt-checkout-card mt-integration-'+p+'">'+heading+
+    connections.checkoutCard(p,rows,['owner','admin'].includes(workspace()?.role))+'</article>';
   };
   return brand.integrationSections(card)+panel('Origem das vendas','<div class="mt-sales-origin"><p>UTMs identificam o anúncio que originou cada pedido. O script próprio permite acompanhar também as visitas e etapas do funil.</p><div class="actions">'+button('Script e UTMs','sites')+button('Selecionar produtos','products')+'</div></div>');
  }
@@ -720,13 +699,14 @@
  });
  const productList=()=>catalog.render(catalogContext());
  async function costs(){
-  costRules=await api('/costs');
+  const [rules,integrations]=await Promise.all([api('/costs'),api('/integrations')]);costRules=rules;
   const labels={product:'Custo do produto',tax:'Imposto',fee:'Taxa de pagamento',expense:'Custo adicional'};
   const calculation=r=>r.fee_schedule?fees.description(r,money):r.calculation==='percentage'?Number(r.rate_bps)/100+'% sobre vendas aprovadas':r.calculation==='fixed_per_item'?money(r.amount_minor,r.currency)+' por unidade':r.calculation==='fixed_per_sale'?money(r.amount_minor,r.currency)+' por venda':r.calculation==='fixed_once'?money(r.amount_minor,r.currency)+' · despesa registrada':(r.amount_minor!=null?money(r.amount_minor,r.currency):'')+(r.rate_bps?' + '+Number(r.rate_bps)/100+'%':'');
   const rows=costRules.filter(r=>costHistory||!r.archived_at).map(r=>{
    const data='data-id="'+esc(r.id)+'"';
+   const integration=integrations.find(i=>i.id===r.integration_id);
    return {name:esc(r.name),type:esc(labels[r.category]),value:esc(calculation(r)),scope:esc(r.product_id||'Todos os produtos'),
-    checkout:esc((r.provider?brand.name(r.provider):'Todos os checkouts')+' · '+r.currency),
+    checkout:esc([r.provider?brand.name(r.provider):'Todos os checkouts',integration?.name,r.currency].filter(Boolean).join(' · ')),
     status:pill(r.archived_at?'Encerrado':'Ativo'),
     actions:r.archived_at?'<small>Histórico preservado</small>':'<div class="actions">'+button('Editar','cost-edit',data)+button('Remover','cost-remove',data)+'</div>'};
   });
@@ -754,7 +734,7 @@
    checkout_metadata:'Parâmetros recebidos do checkout',referrer:'Site de referência'}[a.evidence];
   const originDetails={Origem:origin,Evidência:a.channel&&a.channel!=='unattributed'&&evidence||'Sem dados de origem',
    Campanha:a.frozen_touch?.utm_campaign||'Indisponível',Anúncio:a.ad_id||'Indisponível'};
-  const details={Checkout:brand.name(o.provider),Pagamento:paymentLabel(o.payment_method)+(o.installments&&o.payment_method==='CREDIT_CARD'?' · '+o.installments+'×':''),
+  const details={Checkout:brand.name(o.provider),...(o.integration_name?{'Integração':o.integration_name+(o.integration_connected===false?' (histórico)':'')}:{ }),Pagamento:paymentLabel(o.payment_method)+(o.installments&&o.payment_method==='CREDIT_CARD'?' · '+o.installments+'×':''),
    Bruto:money(o.gross_minor),'Receita do usuário':money(o.recipient_minor),Devolvido:money(o.refund_minor),
    Comprador:o.buyer_name||'Indisponível','E-mail':o.buyer_email||'Indisponível',Telefone:o.buyer_phone||'Indisponível',Criado:dt(o.created_at),Aprovado:dt(o.approved_at)};
   const grid=values=>'<dl class="detail-grid">'+Object.entries(values).map(([key,value])=>'<div><dt>'+esc(key)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>';
@@ -785,7 +765,7 @@
  }
  async function configureFee(integration,finish){
   const rules=await api('/costs');
-  const row=rules.find(r=>r.integration_id===integration.id&&!r.archived_at);
+  const row=rules.find(r=>r.integration_id===integration.id&&r.calculation==='fee_schedule'&&!r.archived_at);
   return costForm(row,{integration,finish});
  }
  function finishCostFlow(){
@@ -799,24 +779,28 @@
   costProducts=product?[product]:flow?[]:await api('/cost-products');
   const integration=flow?.integration;
   const category=row?.category||(integration?'fee':product?'product':'');
+  const linkedFee=Boolean(integration||row?.category==='fee'&&row?.integration_id);
+  const sourceId=integration?.id||row?.integration_id||product?.integration_id||null;
   const legacyFee=category==='fee'&&row&&!row.fee_schedule;
   const mode=row?.calculation==='legacy'?(category==='tax'?'percentage':category==='product'?'fixed_per_item':row.rate_bps?'percentage':'fixed_per_sale'):row?.calculation||'fixed_per_item';
-  const known=costProducts.findIndex(p=>p.product_id===(product||row)?.product_id&&p.provider===(product||row)?.provider&&p.currency===(product||row)?.currency);
+  const known=costProducts.findIndex(p=>p.product_id===(product||row)?.product_id&&p.provider===(product||row)?.provider&&p.currency===(product||row)?.currency&&(p.integration_id||null)===sourceId);
   const currency=product?.currency||row?.currency||(integration?'BRL':workspace()?.currency||state.currency);
   const provider=product?.provider||integration?.provider||row?.provider||'';
   const decimal=(value,digits)=>value==null?'':(Number(value)/10**digits).toFixed(digits).replace('.',',');
-  const header=integration?'<div class="mt-fee-integration wide">'+brand.logo(provider)+'<div><strong>'+esc(integration.name)+'</strong><p>Revise as tarifas antes de receber pedidos.</p></div></div>':'';
+  const productStore=product?.store||costProducts[known]?.store;
+  const header=integration?'<div class="mt-fee-integration wide">'+brand.logo(provider)+'<div><strong>'+esc(integration.name)+'</strong><p>Revise as tarifas desta integração.</p></div></div>':
+   category==='product'&&sourceId?'<div class="mt-fee-integration wide">'+brand.logo(provider)+'<div><strong>'+esc(productStore||'Custo vinculado à integração')+'</strong><p>Este custo será aplicado aos produtos desta loja.</p></div></div>':'';
   modal(product?'Configurar custo':integration?'Configurar taxa de pagamento':row?'Editar custo':'Adicionar custo',
-   '<form data-form="cost" class="form-grid" data-linked-fee="'+Boolean(integration||row?.integration_id)+'" data-provider="'+esc(provider)+'" data-currency="'+esc(currency)+'" data-fixed-product="'+Boolean(product)+'">'+
-   '<input type="hidden" name="id" value="'+esc(row?.id||'')+'"><input type="hidden" name="integration_id" value="'+esc(integration?.id||row?.integration_id||'')+'">'+header+
-   '<label '+(integration?'hidden':'')+'>Nome do custo<input name="name" required maxlength="120" value="'+esc(integration?.name||row?.name||product?.name?.slice(0,120)||'')+'" placeholder="Ex.: Produto, imposto ou embalagem" '+(integration||row?.integration_id?'readonly':'')+'></label>'+
+   '<form data-form="cost" class="form-grid" data-linked-fee="'+linkedFee+'" data-provider="'+esc(provider)+'" data-currency="'+esc(currency)+'" data-fixed-product="'+Boolean(product||category==='product'&&row?.integration_id)+'">'+
+   '<input type="hidden" name="id" value="'+esc(row?.id||'')+'"><input type="hidden" name="integration_id" value="'+esc(sourceId||'')+'">'+header+
+   '<label '+(integration?'hidden':'')+'>Nome do custo<input name="name" required maxlength="120" value="'+esc(integration?.name||row?.name||product?.name?.slice(0,120)||'')+'" placeholder="Ex.: Produto, imposto ou embalagem" '+(linkedFee?'readonly':'')+'></label>'+
    (integration?'<input id="cost-category" type="hidden" value="fee">':select('cost-category','Tipo de custo',[['','Selecione o tipo de custo'],['product','Custo do produto'],['tax','Imposto'],['fee','Taxa de pagamento'],['expense','Custo adicional']],category))+
    (legacyFee?select('fee-mode','Tipo de tarifa',[['general','Mesma tarifa para todos'],['schedule','Pix e cartão']], 'general'):'')+
    select('cost-calculation','Como calcular',[['fixed_per_item','Valor fixo por unidade'],['fixed_per_sale','Valor fixo por venda aprovada'],['percentage','Porcentagem sobre vendas aprovadas'],['fixed_once','Valor fixo único']],mode)+
    '<input type="hidden" id="cost-currency" value="'+esc(currency)+'">'+
-   '<label><span id="cost-amount-label">Valor em '+esc(currency)+'</span><input name="amount" inputmode="decimal" value="'+decimal(row?.amount_minor,scale[currency])+'" placeholder="0,00"></label>'+
+   '<label><span id="cost-amount-label">Valor em '+esc(currency)+'</span><input name="amount" inputmode="decimal" value="'+decimal(row?.amount_minor??(product?.cost_minor??null),scale[currency])+'" placeholder="0,00"></label>'+
    '<label>Percentual (%)<input name="rate" inputmode="decimal" value="'+decimal(row?.rate_bps,2)+'" placeholder="0,00"></label>'+
-   select('cost-product','Produto',[['','Todos os produtos'],...costProducts.map((p,i)=>[String(i),p.name+' · '+brand.name(p.provider)+' · '+p.currency]),['manual','Informar ID do produto']],known>=0?String(known):row?.product_id?'manual':'')+
+   select('cost-product','Produto',[['','Todos os produtos'],...costProducts.map((p,i)=>[String(i),[p.name,brand.name(p.provider),p.store,p.currency].filter(Boolean).join(' · ')]),['manual','Informar ID do produto']],known>=0?String(known):row?.product_id?'manual':'')+
    '<label id="cost-product-id-label">ID do produto<input name="product_id" value="'+esc(row?.product_id||'')+'" maxlength="200" placeholder="ID recebido pelo checkout"></label>'+
    select('cost-provider','Checkout',[['','Todos os checkouts'],...checkoutProviders.map(p=>[p,brand.name(p)]),['custom','API própria']],provider)+
    '<section class="mt-payment-fee wide" id="cost-payment-schedule" hidden></section>'+
@@ -906,11 +890,14 @@
    if(!['owner','admin'].includes(workspace()?.role))throw new Error('Somente os responsáveis pela operação podem gerenciar as conexões.');
    return connections.campaignAction(name,el.dataset.id);
   }
-  if(name==='checkout-connection')return checkoutConnection(el.dataset.provider);
+  if(['checkout-connection','checkout-add','checkout-reconnect','checkout-rename','checkout-remove','checkout-remove-confirm','checkout-token','checkout-token-confirm','checkout-token-copy'].includes(name))return connections.checkoutAction(name,el.dataset.provider,el.dataset.id);
+  if(name==='checkout-catalog'){
+   const id=el.dataset.id;goTo('products');await render();return catalog.action('catalog-connect',{dataset:{id}},catalogContext());
+  }
   if(name==='webhook-details')return connections.details(el.dataset.id);
   if(name==='connection-copy')return connections.copy();
   if(name==='meta-platform')return connections.platform();
-  if(name==='connect'&&window.MagemindTrackingBackend?.edge){const p=el.dataset.provider;if(p==='meta')return connections.hub();if(checkoutProviders.includes(p))return connections.webhook(p);if(p==='custom')return connections.custom();throw new Error('Plataforma indisponível');}
+  if(name==='connect'&&window.MagemindTrackingBackend?.edge){const p=el.dataset.provider;if(p==='meta')return connections.hub();if(checkoutProviders.includes(p)||p==='custom')return connections.checkoutForm(p,el.dataset.id);throw new Error('Plataforma indisponível');}
   if(name==='welcome-close')return $('tracking-dialog').close();
   if(name==='setup-checkouts'||name==='setup-ads'||name==='ad-integrations'){goTo('integrations');await render();const heading=$(name==='setup-checkouts'?'integration-checkouts':'integration-ad-managers')?.querySelector('h2');heading?.scrollIntoView({block:'start',behavior:'smooth'});heading?.focus({preventScroll:true});return;}
   if(name==='setup-costs'){goTo('settings');selectSettingsTab('tracking');return;}
@@ -922,7 +909,7 @@
   if(name==='cost-integration'){
    const integration=(await api('/integrations')).find(i=>i.id===el.dataset.id);
    if(!integration)throw new Error('Integração indisponível.');
-   return configureFee(integration);
+   return configureFee(integration,()=>connections.checkoutHub(integration.provider));
   }
   if(name==='cost-edit')return costForm(costRules.find(r=>r.id===el.dataset.id));
   if(name==='cost-remove')return modal('Remover custo','<p>O custo deixará de ser aplicado às próximas aprovações. As vendas anteriores e o histórico dos custos serão mantidos.</p><div class="actions">'+button('Cancelar','welcome-close')+button('Remover custo','cost-archive-confirm','data-id="'+esc(el.dataset.id)+'"',true)+'</div>');
@@ -937,8 +924,9 @@
    return modal('Selecionar somente Purchase','<form data-form="purchase-actions"><input type="hidden" name="integration" value="'+esc(id)+'">'+r.actions.map(a=>'<label class="checkbox"><input type="checkbox" name="ids" value="'+esc(a.id)+'" '+(r.selected.includes(a.id)?'checked':'')+'>'+esc(a.name)+'</label>').join('')+'<button class="primary">Salvar ações de comparação</button><p class="small">Essas métricas seguem a atribuição da rede e data de interação; a receita própria continua vindo dos pedidos autenticados.</p></form>');
   }
   if(name==='products'){
-   const integrations=(await api('/integrations')).filter(i=>['custom',...checkoutProviders].includes(i.provider));
-   return modal('Produtos acompanhados','<form data-form="products">'+select('products-integration','Checkout',integrations.map(i=>[i.id,i.provider+' / '+i.account_id]))+'<label>IDs de produtos (vírgula; vazio = todos)<input name="ids" maxlength="2000" placeholder="ID recebido no pedido"></label><button class="primary">Salvar escopo de produtos</button><p class="small">Deixe vazio para acompanhar todos os produtos. O filtro considera o total do pedido que inclui os produtos selecionados, inclusive itens adicionais.</p></form>');
+   const integrations=(await api('/integrations')).filter(i=>i.connected&&['custom',...checkoutProviders].includes(i.provider));
+   if(!integrations.length)throw new Error('Conecte uma integração para selecionar produtos.');
+   return modal('Produtos acompanhados','<form data-form="products">'+select('products-integration','Integração',integrations.map(i=>[i.id,brand.name(i.provider)+' · '+i.name]))+'<label>IDs de produtos (vírgula; vazio = todos)<input name="ids" maxlength="2000" placeholder="ID recebido no pedido"></label><button class="primary">Salvar escopo de produtos</button><p class="small">Deixe vazio para acompanhar todos os produtos. O filtro considera o total do pedido que inclui os produtos selecionados, inclusive itens adicionais.</p></form>');
   }
   if(['oauth','accounts','select-account','checkout-credentials'].includes(name)&&!window.MagemindTrackingBackend)throw new Error('Conexões reais precisam do Supabase local configurado.');
   if(name==='oauth'){const r=await window.MagemindTrackingBackend.edge({action:'oauth_start',workspace:state.workspace,provider:el.dataset.provider});location.assign(r.url);return;}
@@ -1044,7 +1032,7 @@
    if(result?.status==='rate_limit'){toast('A Cartpanda limitou as consultas por alguns instantes. A sincronização será retomada automaticamente.');return;}
    toast('Sincronização solicitada. A Magemind vai buscar pedidos na Cartpanda.');
    await render();
-   if(detailOpen&&$('tracking-dialog').open&&$('dialog-content').querySelector('.mt-checkout-detail')&&state.workspace===scope&&state.tab==='integrations')await checkoutConnection('cartpanda');
+   if(detailOpen&&$('tracking-dialog').open&&$('dialog-content').querySelector('.mt-checkout-hub[data-provider="cartpanda"]')&&state.workspace===scope&&state.tab==='integrations')await connections.checkoutHub('cartpanda');
    if(result?.status==='queued')void watchCheckoutSync(el.dataset.id,scope,initiatingUser).catch(()=>{});
    return;
   }
@@ -1055,7 +1043,7 @@
    if(window.MagemindTrackingBackend){
     const data=await api('/export',null,orderQuery());
     const cell=v=>'"'+String(/^[\s]*[=+@-]/.test(String(v??''))?"'"+v:v??'').replaceAll('"','""')+'"';
-    const csv=[['pedido','status','comprador','email','moeda','valor_unidades_menores','origem'],...data.rows.map(x=>[x.external_id,x.status,x.buyer_name,x.buyer_email,x.currency,x.gross_minor,x.channel])].map(row=>row.map(cell).join(',')).join('\r\n');
+    const csv=[['pedido','status','comprador','email','moeda','valor_unidades_menores','origem','checkout','integracao'],...data.rows.map(x=>[x.external_id,x.status,x.buyer_name,x.buyer_email,x.currency,x.gross_minor,x.channel,brand.name(x.provider),x.integration_name])].map(row=>row.map(cell).join(',')).join('\r\n');
     const url=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='pedidos-pagina-'+state.page+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return;
    }
    const u=new URL(cfg.apiBase+'/export',location.origin);for(const [k,v] of Object.entries(state))if(v!==null&&k!=='tab')u.searchParams.set(k,v);location.assign(u);return;
@@ -1097,6 +1085,7 @@
      payload.fee_schedule=fees.read(form,currency,minorInput);
      if(data.integration_id)payload.integration_id=data.integration_id;
     }
+    if(category==='product'&&(known?.integration_id||data.integration_id))payload.integration_id=known?.integration_id||data.integration_id;
     if(payload.rate_bps>10000)throw new Error('O percentual deve estar entre 0 e 100%.');
     await api(data.id?'/costs/edit':'/costs',data.id?{id:data.id,...payload}:payload);
     if(costFlow){await finishCostFlow();toast('Taxa salva em Configurações → Custos.');return;}
@@ -1146,9 +1135,11 @@
  $('tracking-refresh').addEventListener('click',refreshData);
  function applyFilters(){
   clearTimeout(filterTimer);filterTimer=0;
-  for(const name of ['status','provider','channel','payment']){
+  for(const name of ['status','channel','payment']){
    const field=$('filter-'+name);if(field)state[name]=field.value;
   }
+  const checkout=$('filter-provider')?.value;
+  if(checkout!==undefined){state.provider=checkout.startsWith('integration:')?'':checkout;state.integration=checkout.startsWith('integration:')?checkout.slice('integration:'.length):'';}
   state.search=$('tracking-search')?.value.trim()||'';state.page=1;
   return render();
  }

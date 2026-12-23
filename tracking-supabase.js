@@ -50,6 +50,7 @@
    if(['/integrations','/sites','/costs'].includes(route)&&!data)return checked(await client.from({integrations:'tracking_integrations',sites:'tracking_sites',costs:'tracking_cost_rules'}[route.slice(1)]).select('*').eq('workspace_id',w).order(route==='/sites'?'id':'created_at'));
    if(route==='/integration/token')return edge({workspace:w,integration:data.id,action:'api_token'});
    if(route==='/integration/disconnect')return rpc('tracking_disconnect',{w,i:data.id});
+   if(route==='/integration/rename')return rpc('tracking_rename_checkout',{w,i:data.id,n:data.name});
    if(route==='/meta/disconnect-profile')return rpc('tracking_disconnect_meta_profile',{w,p:data.id});
    if(route==='/integration/products')return rpc('tracking_select_products',{w,i:data.id,ids:data.ids});
    if(route==='/integration/sync')return edge({workspace:w,integration:data.id,action:'queue_sync'});

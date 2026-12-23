@@ -1,6 +1,7 @@
 import {service,checkDatabase,guard,json,credential,decrypt,env,allowReads} from '../_shared/tracking-runtime.ts';
 import {syncMeta,syncGoogle,refreshGoogle,checkoutAdapters,capiPayload,providerFetch,metaEntities,metaFailure} from '../_shared/tracking/adapters.mjs';
 import {normalizeKiwify,normalizeHotmartHistory,reconciliationIdentity,sha256,constantEqual} from '../_shared/tracking/contracts.mjs';
+import {checkoutProviders} from '../_shared/tracking/connectors.mjs';
 import webpush from 'npm:web-push@3.6.7';
 import {notificationPush} from '../_shared/tracking/notifications.mjs';
 import {fetchAdExchangeRates} from '../_shared/tracking/ad-exchange-rates.mjs';
@@ -72,12 +73,18 @@ async function syncMetaAccount(db:any,integration:any,date:Date){
 async function reconcileCartpanda(db:any, integration:any, secrets:any, date:Date){
  const cursor=integration.sync_cursor?.cartpanda_orders;
  const previous=integration.last_sync_at ? Date.parse(integration.last_sync_at) : NaN;
- const {data:catalog,error}=await db.from('tracking_catalog_snapshots').select('cipher')
+ const {data:catalog,error}=await db.from('tracking_catalog_snapshots').select('cipher,store_key')
   .eq('integration_id',integration.id).eq('workspace_id',integration.workspace_id).maybeSingle();
  if(error)throw error;
  if(!catalog?.cipher){
-  if(integration.error_code==='sync_requested')await rpc(db,'tracking_internal_status',{i:integration.id,p_code:'cartpanda_orders_access_required'});
+  if(integration.error_code==='sync_requested')await rpc(db,'tracking_checkout_status',{i:integration.id,g:integration.connection_generation,p_code:'cartpanda_orders_access_required'});
   return;
+ }
+ const store=await decrypt(catalog.cipher),storeKey=await sha256('cartpanda:'+store.slug);
+ if(catalog.store_key&&catalog.store_key!==storeKey)throw new Error('cartpanda_store_mismatch');
+ if(!catalog.store_key){
+  try{if(!await rpc(db,'tracking_bind_cartpanda_store',{i:integration.id,g:integration.connection_generation,k:storeKey}))return;}
+  catch(error:any){if(error.code==='23505')throw new Error('cartpanda_duplicate_store');throw error;}
  }
 
  const day=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'});
@@ -85,7 +92,7 @@ async function reconcileCartpanda(db:any, integration:any, secrets:any, date:Dat
  const window=cursor?{...cursor,startedAt:cursor.startedAt||date.toISOString()}:{
   from:day.format(since),to:day.format(+date+86400000),page:1,offset:0,hadInvalidOrder:false,startedAt:date.toISOString()
  };
- const {rows,hasNextPage}=await cartpandaOrders(await decrypt(catalog.cipher),window);
+ const {rows,hasNextPage}=await cartpandaOrders(store,window);
  const batch=rows.slice(window.offset,window.offset+20);
  const idList=batch.map(order=>String(order?.id??'')).filter(id=>/^[1-9][0-9]*$/.test(id));
  const existing=new Map<string,{at:number,status:string,paymentReview:boolean}>();
@@ -198,7 +205,8 @@ Deno.serve(async(req)=>{
     if(i.provider==='cartpanda'&&!cartpandaSyncDue(i,date))continue;
     if(i.last_sync_at&&+date-new Date(i.last_sync_at).getTime()<45000&&!i.error_code)continue;
     try{
-     const {secrets}=await credential(db,i.id);
+     const {row,secrets}=await credential(db,i.id);
+     if(row.integration.connection_generation!==i.connection_generation)continue;
      if(i.provider==='google'){
       let config={...secrets,version:secrets.version||env('TRACKING_GOOGLE_VERSION')};
       if(config.refresh_token)config={...config,...await refreshGoogle({...config,clientId:env('TRACKING_GOOGLE_CLIENT_ID'),clientSecret:env('TRACKING_GOOGLE_CLIENT_SECRET')})};
@@ -216,39 +224,45 @@ Deno.serve(async(req)=>{
       const cursor=i.sync_cursor||{},page=Number(cursor.page||1),offset=Number(cursor.offset||0);
       const response=await checkoutAdapters.kiwify.listOrdersForReconciliation(secrets,cursor.from||from,cursor.to||to,page);
       const rows=response.data||response.items||[];
+      let staleConnection=false;
       for(const raw of rows.slice(offset,offset+20)){
         const full=await checkoutAdapters.kiwify.fetchOrder(String(raw.id),secrets);
         const e=normalizeKiwify(full,{...secrets,isTest:false,authoritative:true,eventId:'reconcile:'+full.id+':'+full.updated_at+':'+full.status});
-        await rpc(db,'tracking_ingest',{i:i.id,e,h:await sha256(JSON.stringify(e)),p_historical:true});
+        if(!await rpc(db,'tracking_ingest_checkout_event',{i:i.id,g:i.connection_generation,e,h:await sha256(JSON.stringify(e)),historical:true})){staleConnection=true;break;}
       }
+      if(staleConnection)continue;
       const next=offset+20<rows.length?{page,offset:offset+20,from:cursor.from||from,to:cursor.to||to}:rows.length===100||response.pagination?.has_more||response.has_more?{page:page+1,offset:0,from:cursor.from||from,to:cursor.to||to}:{};
-      await db.from('tracking_integrations').update({sync_cursor:next,...(Object.keys(next).length?{}:{last_sync_at:date.toISOString()}),error_code:null,error_count:0,retry_after_at:null}).eq('id',i.id);
-      await rpc(db,'tracking_internal_status',{i:i.id,p_code:null});
+      await db.from('tracking_integrations').update({sync_cursor:next,...(Object.keys(next).length?{}:{last_sync_at:date.toISOString()}),error_code:null,error_count:0,retry_after_at:null}).eq('id',i.id).eq('connection_generation',i.connection_generation).eq('connected',true);
+      await rpc(db,'tracking_checkout_status',{i:i.id,g:i.connection_generation,p_code:null});
      }else if(i.provider==='hotmart'&&!secrets.webhook_only){
       const statuses=['APPROVED','COMPLETE','WAITING_PAYMENT','PRINTED_BILLET','REFUNDED','CHARGEBACK','CANCELLED','PROTESTED'];
       const cursor=i.sync_cursor||{},index=Number(cursor.status_index||0);
       const response=await checkoutAdapters.hotmart.listOrdersForReconciliation(secrets,cursor.from||from,cursor.to||to,cursor.page_token||null,fetch,undefined,statuses[index]);
+      let staleConnection=false;
       for(const row of (response.items||[]).slice(Number(cursor.offset||0),Number(cursor.offset||0)+20)){
        const commissions=await checkoutAdapters.hotmart.fetchCommissions(row.purchase.transaction,row.purchase.status,secrets);
        const e=await reconciliationIdentity(normalizeHotmartHistory(row,{...secrets,isTest:false,reconciledAt:date.toISOString()},commissions.items?.find(c=>c.transaction===row.purchase.transaction)?.commissions||[]));
-       await rpc(db,'tracking_ingest',{i:i.id,e,h:e.reconciliation_hash,p_historical:true});
+       if(!await rpc(db,'tracking_ingest_checkout_event',{i:i.id,g:i.connection_generation,e,h:e.reconciliation_hash,historical:true})){staleConnection=true;break;}
       }
+      if(staleConnection)continue;
       const offset=Number(cursor.offset||0)+20,nextPage=response.page_info?.next_page_token;
       let next;
       if(offset<(response.items||[]).length)next={status_index:index,page_token:cursor.page_token||null,offset,from:cursor.from||from,to:cursor.to||to};
       else if(nextPage)next={status_index:index,page_token:nextPage,offset:0,from:cursor.from||from,to:cursor.to||to};
       else if(index+1<statuses.length)next={status_index:index+1,offset:0,from:cursor.from||from,to:cursor.to||to};
       else next={};
-      await db.from('tracking_integrations').update({sync_cursor:next,...(Object.keys(next).length?{}:{last_sync_at:date.toISOString()}),error_code:null,error_count:0,retry_after_at:null}).eq('id',i.id);
-      await rpc(db,'tracking_internal_status',{i:i.id,p_code:null});
+      await db.from('tracking_integrations').update({sync_cursor:next,...(Object.keys(next).length?{}:{last_sync_at:date.toISOString()}),error_code:null,error_count:0,retry_after_at:null}).eq('id',i.id).eq('connection_generation',i.connection_generation).eq('connected',true);
+      await rpc(db,'tracking_checkout_status',{i:i.id,g:i.connection_generation,p_code:null});
      }
     }catch(error){
-     const code=i.provider==='cartpanda'&&/^provider_http_(401|403)$/.test(error.message)?'cartpanda_orders_access_required':
+     const code=['cartpanda_duplicate_store','cartpanda_store_mismatch'].includes(error.message)?error.message:i.provider==='cartpanda'&&/^provider_http_(401|403)$/.test(error.message)?'cartpanda_orders_access_required':
       error.providerCode===200&&/API access blocked/i.test(error.providerDetail||'')?'meta_confirmation_required':['token_revoked','rate_limit'].includes(error.message)?error.message:/^provider_http_\d+$/.test(error.message)?error.message+(error.providerCode?'_'+error.providerCode:''):'sync_failed';
      console.error('tracking-sync:',i.provider,code,error.providerDetail||error.code||'');
-     await rpc(db,'tracking_internal_status',{i:i.id,p_code:code});
+     if(i.provider==='custom'||checkoutProviders.includes(i.provider)){
+      if(!await rpc(db,'tracking_checkout_status',{i:i.id,g:i.connection_generation,p_code:code}))continue;
+     }else await rpc(db,'tracking_internal_status',{i:i.id,p_code:code});
      const delay=Math.max(error.retryAfter||60,Math.min(code==='meta_confirmation_required'?300:3600,2**Math.min(8,i.error_count||0)*30))+Math.floor(Math.random()*5);
-     await db.from('tracking_integrations').update({error_count:(i.error_count||0)+1,retry_after_at:new Date(Date.now()+delay*1000).toISOString()}).eq('id',i.id);
+     await db.from('tracking_integrations').update({error_count:(i.error_count||0)+1,retry_after_at:new Date(Date.now()+delay*1000).toISOString()}).eq('id',i.id).eq('connection_generation',i.connection_generation).eq('connected',true);
     }
    }
   }

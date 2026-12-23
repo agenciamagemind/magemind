@@ -8,6 +8,7 @@
  const metaId=id=>/^act_\d+$/.test(id||'');
  const authKey='magemind-meta-return';
  const reconnectKey='magemind-meta-reconnect';
+ const checkoutLimit=10;
  const linkIcon='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 13a4 4 0 0 0 6 .3l3.1-3.1a4 4 0 0 0-5.7-5.7l-1.7 1.7M14 11a4 4 0 0 0-6-.3l-3.1 3.1a4 4 0 0 0 5.7 5.7l1.7-1.7" stroke-linecap="round"/></svg>';
  let c;
  const configure=context=>{c=context;};
@@ -18,30 +19,121 @@
   return '<a class="mt-support-link" href="https://wa.me/'+phone+'?text='+encodeURIComponent(message)+'" target="_blank" rel="noopener noreferrer">Suporte pelo WhatsApp</a>';
  };
  const accessHelp='Confira sua função na conta de anúncios da Meta. Peça ao administrador acesso para gerenciar campanhas e renove a conexão.';
- function webhook(provider){
+ const checkoutProvider=p=>p==='custom'||Object.hasOwn(specs,p);
+ const checkoutButton=(label,name,provider,id='',primary=false,disabled=false)=>'<button type="button" class="'+(primary?'primary':'quiet')+'" data-action="'+name+'" data-provider="'+esc(provider)+'"'+(id?' data-id="'+esc(id)+'"':'')+(disabled?' disabled':'')+'>'+esc(label)+'</button>';
+ const checkoutName=row=>row.name||c.brand.name(row.provider);
+ const activeCheckouts=rows=>rows.filter(row=>row.connected);
+ const checkoutScope=()=>c.state.workspace;
+ const checkoutPage=scope=>scope===c.state.workspace&&c.state.tab==='integrations';
+ const checkoutCount=rows=>activeCheckouts(rows).length;
+ async function checkoutRows(provider){
+  if(!checkoutProvider(provider))throw new Error('Plataforma indisponível');
+  return (await c.api('/integrations')).filter(row=>row.provider===provider).sort((a,b)=>checkoutName(a).localeCompare(checkoutName(b),'pt-BR'));
+ }
+ function checkoutCard(provider,rows,canManage){
+  const active=activeCheckouts(rows),count=active.length;
+  if(!rows.length)return canManage?'<div class="mt-checkout-actions">'+checkoutButton('Conectar','checkout-add',provider,'',true)+'</div>':'<p class="small">Sem integrações</p>';
+  const summary=count?(count===1?'1 integração ativa':count+' integrações ativas'):'Nenhuma integração ativa';
+  const names=active.slice(0,2).map(row=>'<span title="'+esc(checkoutName(row))+'" class="mt-checkout-preview-name"><i data-kind="'+esc(status(row).kind)+'" aria-hidden="true"></i><span>'+esc(checkoutName(row))+'</span></span>').join('');
+  return '<div class="mt-checkout-summary"><span>'+summary+'</span><span class="mt-checkout-count'+(count>=checkoutLimit?' is-full':'')+'">'+count+'/'+checkoutLimit+'</span></div>'+
+   (names?'<div class="mt-checkout-preview">'+names+(count>2?'<span class="mt-checkout-more-count">+'+(count-2)+'</span>':'')+'</div>':'<p class="mt-checkout-history-hint">'+(rows.length===1?'1 integração no histórico':rows.length+' integrações no histórico')+'</p>')+
+   '<div class="mt-checkout-actions">'+checkoutButton('Gerenciar','checkout-connection',provider)+
+   (canManage?checkoutButton('Adicionar','checkout-add',provider,'',true,count>=checkoutLimit):'')+'</div>';
+ }
+ function checkoutRecord(row,canManage,count){
+  const name=checkoutName(row),p=row.provider,health=status(row),active=row.connected;
+  const label=active&&health.kind==='healthy'&&!row.last_received_at?'Aguardando pedidos':health.label;
+  const issue=active&&!['healthy','queued'].includes(health.kind);
+  const recordId=esc(row.id);
+  return '<article class="mt-checkout-record"><header><div><strong>'+esc(name)+'</strong><small>'+esc(row.last_received_at?'Último pedido '+c.dt(row.last_received_at):active?'Aguardando o primeiro pedido':'Histórico preservado')+'</small></div>'+
+   '<span class="mt-connection-chip" data-kind="'+esc(health.kind)+'">'+esc(label)+'</span></header>'+
+   (issue?'<div class="mt-integration-diagnostic" role="status"><strong>'+esc(health.reason)+'</strong><p>'+esc(health.action)+'</p></div>':'')+
+   (canManage?'<div class="mt-checkout-record-actions">'+(active?
+      (p==='custom'?checkoutButton('Gerar credencial','checkout-token',p,row.id):checkoutButton('Ver webhook','webhook-details',p,row.id))+
+      (p==='cartpanda'?checkoutButton(health.kind==='queued'?'Sincronizando…':'Sincronizar pedidos','checkout-sync',p,row.id,false,health.kind==='queued'):'')+
+      checkoutButton('Editar nome','checkout-rename',p,row.id)+
+      (health.kind==='authorization'?checkoutButton('Renovar acesso','checkout-reconnect',p,row.id):'')+
+      '<button type="button" class="quiet mt-fee-danger" data-action="checkout-remove" data-provider="'+esc(p)+'" data-id="'+recordId+'">Remover</button>'
+      :checkoutButton('Reconectar','checkout-reconnect',p,row.id,false,count>=checkoutLimit)+checkoutButton('Editar nome','checkout-rename',p,row.id))+'</div>':'')+
+   (active&&canManage&&p!=='custom'?'<details class="mt-checkout-options"><summary>Mais opções</summary><div class="mt-checkout-record-actions">'+
+     checkoutButton('Configurar taxas','cost-integration',p,row.id)+
+     (p==='cartpanda'?checkoutButton('Autorizar API e catálogo','checkout-catalog',p,row.id):'')+
+     checkoutButton('Renovar webhook','checkout-reconnect',p,row.id)+'</div></details>':'')+'</article>';
+ }
+ async function checkoutHub(provider,note=''){
+  const scope=checkoutScope(),rows=await checkoutRows(provider);if(!checkoutPage(scope))return;
+  const active=activeCheckouts(rows),history=rows.filter(row=>!row.connected),count=active.length,canManage=c.canManageCheckout();
+  c.modal(c.brand.name(provider),'<div class="mt-connections-panel mt-checkout-detail mt-checkout-hub" data-provider="'+esc(provider)+'">'+
+   '<header class="mt-checkout-hub-head"><div><strong>'+count+(count===1?' integração ativa':' integrações ativas')+'</strong><p>Limite de '+checkoutLimit+' por plataforma.</p></div>'+
+   (canManage?checkoutButton('Adicionar integração','checkout-add',provider,'',true,count>=checkoutLimit):'')+'</header>'+
+   (note?'<p class="mt-connection-feedback" role="status">'+esc(note)+'</p>':'')+
+   (count>=checkoutLimit?'<p class="mt-checkout-limit-note">Remova uma integração ativa para adicionar outra.</p>':'')+
+   (active.length?'<div class="mt-checkout-records">'+active.map(row=>checkoutRecord(row,canManage,count)).join('')+'</div>':'<p class="mt-connection-empty">Nenhuma integração ativa nesta plataforma.</p>')+
+   (history.length?'<details class="mt-checkout-history"><summary>Histórico de integrações <span>'+history.length+'</span></summary><div class="mt-checkout-records">'+history.map(row=>checkoutRecord(row,canManage,count)).join('')+'</div></details>':'')+'</div>');
+ }
+ function checkoutSetupFields(provider,row){
+  return '<input type="hidden" name="provider" value="'+esc(provider)+'"><input type="hidden" name="request_id" value="'+esc(crypto.randomUUID())+'">'+
+   (row?'<input type="hidden" name="integration" value="'+esc(row.id)+'"><input type="hidden" name="generation" value="'+esc(row.connection_generation)+'">':'')+
+   '<label class="wide">Nome da integração<input name="name" required maxlength="120" value="'+esc(row?.name||'')+'" placeholder="Ex.: Loja Vivaz" autocomplete="off"></label>';
+ }
+ async function checkoutForm(provider,id=''){
+  if(!c.canManageCheckout())throw new Error('Somente os responsáveis pela operação podem gerenciar as integrações.');
+  const scope=checkoutScope(),rows=await checkoutRows(provider);if(!checkoutPage(scope))return;
+  const row=id?rows.find(item=>item.id===id):null;
+  if(id&&!row)throw new Error('Integração indisponível. Atualize a lista.');
+  if((!row||!row.connected)&&checkoutCount(rows)>=checkoutLimit)throw new Error('Limite de 10 integrações ativas por plataforma. Remova uma integração para continuar.');
+  return provider==='custom'?custom(row):webhook(provider,row);
+ }
+ function webhook(provider,row=null){
   const s=specs[provider];
   if(!s)throw new Error('Plataforma indisponível');
   const roles={PRODUCER:'Produtor',AFFILIATE:'Afiliado',COPRODUCER:'Coprodutor'};
   const fields=s.fields.map(f=>'<label class="wide">'+esc(f.label)+'<input type="'+f.type+'" name="'+f.name+'" '+(f.required?'required':'')+' autocomplete="off" '+(f.type==='password'?'minlength="16" maxlength="2000"':'maxlength="254"')+'></label>').join('');
   const participation=s.manualFees?'<input type="hidden" name="recipientSource" value="PRODUCER">':
    '<label class="wide">Minha participação na venda<select name="recipientSource">'+(s.roles||Object.keys(roles)).map(role=>'<option value="'+role+'">'+roles[role]+'</option>').join('')+'</select></label>';
-  c.modal('Conectar '+s.name,'<div class="mt-webhook-heading">'+c.brand.logo(provider)+'<p>Receba os pedidos diretamente da plataforma.</p></div>'+
-   '<form data-form="webhook-create" class="form-grid"><input type="hidden" name="provider" value="'+provider+'">'+
-   '<label class="wide">Nome da conexão<input name="name" required maxlength="120" placeholder="Ex.: Minha loja '+s.name+'" autocomplete="off"></label>'+
+  c.modal(row?(row.connected?'Renovar ':'Reconectar ')+s.name:'Conectar '+s.name,'<div class="mt-webhook-heading">'+c.brand.logo(provider)+'<p>'+(row?'Use a mesma loja para preservar a origem dos seus pedidos.':'Cada loja recebe seu próprio endereço de webhook.')+'</p></div>'+
+   '<form data-form="webhook-create" class="form-grid mt-checkout-form">'+checkoutSetupFields(provider,row)+
    fields+participation+'<a class="small wide" href="'+s.docs+'" target="_blank" rel="noopener noreferrer">Instruções oficiais da '+s.name+' ↗</a>'+
-   '<p class="small wide">Uma conexão por plataforma. Ao reconectar, atualize o endereço no checkout.</p>'+
-   '<button type="submit" class="primary wide">Criar webhook</button><p class="mt-form-error wide" role="alert" hidden></p></form>');
+   (row?'<p class="small wide">Atualize o endereço do webhook na própria loja. As vendas já recebidas continuam no histórico.</p>':'')+
+   '<div class="mt-fee-actions wide">'+checkoutButton('Voltar','checkout-connection',provider)+'<button type="submit" class="primary">'+(row?'Renovar webhook':'Criar integração')+'</button></div><p class="mt-form-error wide" role="alert" hidden></p></form>');
  }
- function showWebhook(provider,url,id){
+ function showWebhook(provider,url,id,name){
   const s=specs[provider];
   c.modal('Webhook · '+s.name,
-   '<div class="mt-webhook-heading">'+c.brand.logo(provider)+'<div><strong>Endereço da sua conexão</strong><p>Cadastre este endereço na plataforma para começar a receber pedidos.</p></div></div>'+
+   '<div class="mt-checkout-credential"><div class="mt-webhook-heading">'+c.brand.logo(provider)+'<div><strong>'+esc(name||s.name)+'</strong><p>Cadastre este endereço na loja para começar a receber pedidos.</p></div></div>'+
    '<p>'+esc(s.instructions)+'</p><label>URL privada<textarea id="mt-webhook-url" readonly rows="3">'+esc(url)+'</textarea></label>'+
    '<div class="actions">'+action('Copiar URL','connection-copy','','primary')+
    '<a href="'+s.docs+'" target="_blank" rel="noopener noreferrer">Abrir instruções ↗</a></div>'+
    '<div class="mt-webhook-events"><strong>Eventos recomendados</strong><p>'+s.events.map(esc).join(' · ')+'</p></div>'+
    '<p class="small">Mantenha este endereço em sigilo. O painel mostra a conexão como ativa ao receber o primeiro evento válido.</p>'+
-   (id?action('Configurar taxa','cost-integration',id):''));
+   '<div class="mt-fee-actions">'+checkoutButton('Voltar às integrações','checkout-connection',provider)+(id?action('Configurar taxa','cost-integration',id):'')+
+   (id&&provider==='cartpanda'?checkoutButton('Autorizar API e catálogo','checkout-catalog',provider,id):'')+'</div></div>');
+ }
+ function custom(row=null){
+  c.modal(row?'Reconectar API de pedidos':'Conectar API de pedidos','<form data-form="api-create" class="form-grid mt-checkout-form">'+checkoutSetupFields('custom',row)+
+   '<p class="small wide">Integração para desenvolvedores que envia pedidos no contrato padronizado da Magemind.</p><div class="mt-fee-actions wide">'+checkoutButton('Voltar','checkout-connection','custom')+'<button type="submit" class="primary">Gerar credencial</button></div><p class="mt-form-error wide" role="alert" hidden></p></form>');
+ }
+ function showApi(result){
+  c.modal('API de pedidos · '+(result.name||'Integração'),'<div class="mt-checkout-credential"><p>Envie os pedidos desta integração por POST.</p><label>Endpoint<textarea readonly>'+esc(result.endpoint)+'</textarea></label><label>Credencial privada (exibida uma vez)<textarea id="mt-api-token" readonly>'+esc(result.token)+'</textarea></label><p>Use o cabeçalho Authorization: Bearer TOKEN. O corpo segue o contrato de pedido versão 1: valores inteiros em centavos, identidade do pedido, itens, status e datas.</p><div class="mt-fee-actions">'+checkoutButton('Voltar às integrações','checkout-connection','custom')+action('Copiar credencial','checkout-token-copy','','primary')+'</div></div>');
+ }
+ async function checkoutAction(name,provider,id){
+  if(name==='checkout-connection')return checkoutHub(provider);
+  if(name==='checkout-add'||name==='checkout-reconnect')return checkoutForm(provider,name==='checkout-add'?'':id);
+  if(name==='checkout-token-copy'){await navigator.clipboard.writeText(document.getElementById('mt-api-token').value);c.toast('Credencial copiada.');return;}
+  if(!c.canManageCheckout())throw new Error('Somente os responsáveis pela operação podem gerenciar as integrações.');
+  const scope=checkoutScope(),rows=await checkoutRows(provider);if(!checkoutPage(scope))return;
+  const row=rows.find(item=>item.id===id);if(!row)throw new Error('Integração indisponível. Atualize a lista.');
+  if(name==='checkout-rename')return c.modal('Editar nome da integração','<form data-form="checkout-rename" class="form-grid mt-checkout-form"><input type="hidden" name="integration" value="'+esc(id)+'"><input type="hidden" name="provider" value="'+esc(provider)+'"><label class="wide">Nome da integração<input name="name" required maxlength="120" value="'+esc(checkoutName(row))+'"></label><div class="mt-fee-actions wide">'+checkoutButton('Voltar','checkout-connection',provider)+'<button type="submit" class="primary">Salvar nome</button></div><p class="mt-form-error wide" role="alert" hidden></p></form>');
+  if(name==='checkout-remove')return c.modal('Remover '+checkoutName(row)+'?','<div class="mt-checkout-confirm"><p>Ela deixará de receber novos pedidos. As vendas, o faturamento, os produtos e os custos já registrados continuarão disponíveis.</p><p>Você poderá reconectar essa mesma loja no histórico.</p><div class="mt-fee-actions">'+checkoutButton('Cancelar','checkout-connection',provider)+'<button type="button" class="quiet mt-fee-danger" data-action="checkout-remove-confirm" data-provider="'+esc(provider)+'" data-id="'+esc(id)+'">Remover integração</button></div></div>');
+  if(name==='checkout-remove-confirm'){
+   await c.api('/integration/disconnect',{id});if(!checkoutPage(scope))return;
+   await c.render();return checkoutHub(provider,'Integração removida. Histórico preservado.');
+  }
+  if(name==='checkout-token')return c.modal('Gerar nova credencial?','<p>A credencial anterior da integração '+esc(checkoutName(row))+' deixará de funcionar. Atualize o token no sistema que envia os pedidos.</p><div class="mt-fee-actions">'+checkoutButton('Cancelar','checkout-connection',provider)+checkoutButton('Gerar credencial','checkout-token-confirm',provider,id,true)+'</div>');
+  if(name==='checkout-token-confirm'){
+   const result=await edge({action:'api_token',integration:id,generation:row.connection_generation,request_id:crypto.randomUUID()});
+   if(checkoutPage(scope))showApi(result);
+  }
  }
  async function meta(integration=null,profileAccount=null){
   const r=await edge({action:'oauth_start',provider:'meta',...(integration?{integration}:{}),...(profileAccount?{reconnect:true}:{})});
@@ -322,19 +414,30 @@
  }
  async function submit(type,form){
   const p=Object.fromEntries(new FormData(form));
+  const scope=checkoutScope();
+  if(['api-create','webhook-create','checkout-rename'].includes(type)){
+   p.name=String(p.name||'').trim();
+   if(!p.name||p.name.length>120)throw new Error('Informe o nome da integração (até 120 caracteres).');
+  }
+  if(type==='checkout-rename'){
+   await c.api('/integration/rename',{id:p.integration,name:p.name});
+   if(checkoutPage(scope)){await c.render();await checkoutHub(p.provider,'Nome atualizado.');}
+   return true;
+  }
   if(type==='api-create'){
    const r=await edge({...p,action:'create_api'});
-   await c.render();
-   c.modal('API de pedidos','<p>Envie pedidos normalizados por POST para o endereço abaixo.</p><label>Endpoint<textarea readonly>'+esc(r.endpoint)+'</textarea></label><label>Credencial privada (exibida uma vez)<textarea readonly>'+esc(r.token)+'</textarea></label><p>Use o cabeçalho Authorization: Bearer TOKEN. O corpo segue o contrato de pedido versão 1: valores inteiros em centavos, identidade do pedido, itens, status e datas. Pedidos reais devem usar is_test: false.</p><p class="small">Mantenha a credencial no servidor da sua integração. Gerar uma nova credencial revoga a anterior e preserva o histórico.</p>');
+   if(checkoutPage(scope)){await c.render();if(checkoutPage(scope))showApi(r);}
    return true;
   }
   if(type==='webhook-create'){
    const r=await edge({...p,action:'create_webhook',manual_fees:specs[p.provider].manualFees===true});
    form.reset();
-   const finish=()=>showWebhook(p.provider,r.webhook,r.integration);
+   if(!checkoutPage(scope))return true;
+   const finish=()=>{if(checkoutPage(scope))showWebhook(p.provider,r.webhook,r.integration,r.name||p.name);};
    try{
     await c.render();
-    await c.configureFee({id:r.integration,name:p.name,provider:p.provider},finish);
+    if(p.integration||r.reused)finish();
+    else if(checkoutPage(scope))await c.configureFee({id:r.integration,name:r.name||p.name,provider:p.provider},finish);
    }catch{
     finish();
     c.toast('Webhook criado. Abra Configurações → Custos para revisar a tarifa.','err');
@@ -361,8 +464,8 @@
  }
  window.MagemindTrackingConnections={
   configure,webhook,showWebhook,meta,accounts,platform,submit,metaIntegrationCard,campaignControl,campaignAction,returnPage,hub,support,
-  custom(){c.modal('API de pedidos','<form data-form="api-create"><label>Nome da conexão<input name="name" required maxlength="120" placeholder="Ex.: Minha integração"></label><button class="primary">Gerar credencial privada</button><p class="small">Integração para desenvolvedores: envia pedidos no contrato padronizado da Magemind.</p></form>');},
-  async details(id){const r=await edge({action:'webhook_details',integration:id});showWebhook(r.provider,r.webhook,id);},
+  checkoutCard,checkoutHub,checkoutForm,checkoutAction,custom,
+  async details(id){const scope=checkoutScope(),r=await edge({action:'webhook_details',integration:id});if(checkoutPage(scope))showWebhook(r.provider,r.webhook,id,r.name);},
   async copy(){await navigator.clipboard.writeText(document.getElementById('mt-webhook-url').value);c.toast('URL copiada.');}
  };
 })();

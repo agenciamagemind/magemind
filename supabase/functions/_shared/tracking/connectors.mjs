@@ -18,6 +18,14 @@ export function validateWebhookSetup(provider,input){
  const secrets={};for(const f of c.fields){const value=String(input[f.name]||'').trim();if(f.type==='email'){if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)||value.length>254)throw new Error('Informe o e-mail do recebedor na plataforma');}else if(f.required&&(value.length<16||value.length>2000))throw new Error('Informe um token válido da plataforma');secrets[f.name]=value;}
  return {name,secrets};
 }
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function checkoutInstallRequest(input,newId=()=>crypto.randomUUID()){
+ const requestId=String(input.request_id||newId()),existing=String(input.integration||''),generation=String(input.generation||'');
+ if(!uuid.test(requestId)||Boolean(existing)!==Boolean(generation)||(existing&&(!uuid.test(existing)||!uuid.test(generation)))){
+  throw new Error('Atualize as integrações e tente novamente.');
+ }
+ return {requestId,existing:existing||null,generation:generation||null};
+}
 export function webhookEndpoint(origin,provider,id,token){
  const url=new URL('/functions/v1/tracking-webhook',origin);
  if(url.protocol!=='https:'&&!['localhost','127.0.0.1'].includes(url.hostname))throw new Error('Invalid callback origin');

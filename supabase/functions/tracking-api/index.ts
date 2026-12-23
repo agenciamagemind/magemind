@@ -1,7 +1,7 @@
 import {catalogAction,CatalogError} from '../_shared/tracking-catalog.ts';
 import {service,userClient,checkDatabase,guard,json,body,credential,encrypt,decrypt,env,sha256,requireMember,allowReads} from '../_shared/tracking-runtime.ts';
 import {oauthStart,exchangeOAuth,listAccounts,setMetaStatus,metaFailure,metaProfile,metaAccountManagement,verifyMetaRead,metaRead} from '../_shared/tracking/adapters.mjs';
-import {connector,validateWebhookSetup,webhookEndpoint} from '../_shared/tracking/connectors.mjs';
+import {connector,validateWebhookSetup,webhookEndpoint,checkoutInstallRequest} from '../_shared/tracking/connectors.mjs';
 import {metaConfig,sessionId} from '../_shared/tracking-oauth.ts';
 import {metaColumnReport,metaColumnRequest} from '../_shared/tracking/meta-column-report.mjs';
 import {MetaInputError,metaAssetWriteFailure,metaCreateInput,metaCopyInput,metaCreate,metaCopy,metaCreationOptions,metaCreativeDetail,metaEditInput,metaEditSettings,metaEditTarget,metaEdit} from '../_shared/tracking/meta-management.mjs';
@@ -92,6 +92,20 @@ async function installMetaAccounts(db:any,grant:string,userId:string,sid:string,
   if(error?.code==='40001')throw new MetaError('meta_connection_changed');
   throw error;
  }
+}
+async function installCheckout(db:any,client:any,input:any,w:string,userId:string,sid:string,provider:string,name:string,secrets:any,hash:string|null=null){
+ const request=checkoutInstallRequest(input);
+ // A cached panel predating the store picker cannot identify a particular connection.
+ if(!input.request_id&&!request.existing){
+  const {data,error}=await client.from('tracking_integrations').select('id,name,connected,connection_generation').eq('workspace_id',w).eq('provider',provider);
+  if(error)throw error;
+  const rows=data||[];
+  if(rows.some((row:any)=>row.connected))throw new Error('Atualize o painel para adicionar ou renovar uma integração.');
+  const matches=rows.filter((row:any)=>!row.connected&&row.name.trim().toLocaleLowerCase('pt-BR')===name.toLocaleLowerCase('pt-BR'));
+  if(matches.length===1){request.existing=matches[0].id;request.generation=matches[0].connection_generation;}
+ }
+ return rpc(db,'tracking_install_checkout',{w,u:userId,s:sid,p:provider,n:name,c:await encrypt(secrets),k:request.requestId,
+  existing:request.existing,expected_generation:request.generation,h:hash});
 }
 Deno.serve(async(req)=>{
  try{
@@ -218,17 +232,21 @@ Deno.serve(async(req)=>{
   }
   if(input.action==='create_api'){
    const name=String(input.name||'').trim();if(!name||name.length>120)throw new Error('Informe o nome da conexão');
-   const token=crypto.randomUUID()+crypto.randomUUID(),id=await rpc(db,'tracking_install_webhook',{w,u:user.id,s:sid,p:'custom',n:name,c:await encrypt({})});
-   await rpc(db,'tracking_internal_save_credential',{i:id,p_cipher:null,p_hash:await sha256(token)});
-   await db.from('tracking_integrations').update({connection_kind:'api'}).eq('id',id);
-   return json(req,{integration:id,token,endpoint:env('TRACKING_CALLBACK_ORIGIN')+'/functions/v1/tracking-webhook?provider=custom'});
+   const proposed=crypto.randomUUID()+crypto.randomUUID();
+   const installed=await installCheckout(db,client,input,w,user.id,sid,'custom',name,{apiToken:proposed},await sha256(proposed));
+   const token=installed.reused?(await credential(db,installed.integration)).secrets.apiToken:proposed;
+   if(!token)throw new Error('Atualize as integrações e gere uma nova credencial.');
+   return json(req,{integration:installed.integration,name:installed.name,reused:installed.reused,token,endpoint:env('TRACKING_CALLBACK_ORIGIN')+'/functions/v1/tracking-webhook?provider=custom'});
   }
   if(input.action==='create_webhook'){
    const setup=validateWebhookSetup(input.provider,input),recipientSource=String(input.recipientSource||'PRODUCER');
    if(!['PRODUCER','AFFILIATE','COPRODUCER'].includes(recipientSource))throw new Error('Selecione seu papel na venda');
    if(connector(input.provider).manualFees&&(input.manual_fees!==true||recipientSource!=='PRODUCER'))throw new Error('Confirme a configuração de taxas e custos da loja');
    const secrets={...setup.secrets,ingressToken:crypto.randomUUID()+crypto.randomUUID(),webhook_only:true,recipientSource,manual_fees:connector(input.provider).manualFees===true,timezone:input.provider==='kiwify'?'UTC':'America/Sao_Paulo'};
-   const id=await rpc(db,'tracking_install_webhook',{w,u:user.id,s:sid,p:input.provider,n:setup.name,c:await encrypt(secrets)});return json(req,{integration:id,webhook:webhookEndpoint(env('TRACKING_CALLBACK_ORIGIN'),input.provider,id,secrets.ingressToken)});
+   const installed=await installCheckout(db,client,input,w,user.id,sid,input.provider,setup.name,secrets);
+   const token=installed.reused?(await credential(db,installed.integration)).secrets.ingressToken:secrets.ingressToken;
+   if(!token)throw new Error('Reconecte a plataforma para gerar o endereço privado.');
+   return json(req,{integration:installed.integration,name:installed.name,reused:installed.reused,webhook:webhookEndpoint(env('TRACKING_CALLBACK_ORIGIN'),input.provider,installed.integration,token)});
   }
   const {data:integration,error}=await client.from('tracking_integrations').select('*').eq('workspace_id',w).eq('id',input.integration).single();if(error||!integration)throw new Error('Integration inaccessible');
   if(['meta_create_options','meta_asset_options','meta_parent_options','meta_edit_options','meta_upload','meta_validate_ad','meta_create','meta_edit','meta_duplicate'].includes(input.action)){
@@ -359,7 +377,7 @@ Deno.serve(async(req)=>{
   }
   if(['catalog_connect','catalog_sync','catalog_detail','catalog_update'].includes(input.action))return json(req,await catalogAction(db,integration,input));
   if(input.action==='webhook_details'){
-   connector(integration.provider);const {secrets}=await credential(db,integration.id);if(!secrets.ingressToken)throw new Error('Reconecte a plataforma para gerar o endereço privado');return json(req,{provider:integration.provider,webhook:webhookEndpoint(env('TRACKING_CALLBACK_ORIGIN'),integration.provider,integration.id,secrets.ingressToken)});
+   connector(integration.provider);const {secrets}=await credential(db,integration.id);if(!secrets.ingressToken)throw new Error('Reconecte a plataforma para gerar o endereço privado');return json(req,{provider:integration.provider,name:integration.name,webhook:webhookEndpoint(env('TRACKING_CALLBACK_ORIGIN'),integration.provider,integration.id,secrets.ingressToken)});
   }
   if(input.action==='ad_status'){
    allowReads();
@@ -395,7 +413,12 @@ Deno.serve(async(req)=>{
    return json(req,{status:input.status});
   }
   if(input.action==='api_token'){
-   if(integration.provider!=='custom')throw new Error('Only custom order API uses bearer credential');const token=crypto.randomUUID()+crypto.randomUUID();await rpc(db,'tracking_internal_save_credential',{i:integration.id,p_cipher:null,p_hash:await sha256(token)});return json(req,{token,notice:'Exibido uma vez; mantenha em local privado.'});
+   if(integration.provider!=='custom'||!integration.connected)throw new Error('Reconecte a API de pedidos para gerar uma credencial.');
+   const proposed=crypto.randomUUID()+crypto.randomUUID();
+   const installed=await installCheckout(db,client,{request_id:input.request_id||crypto.randomUUID(),integration:integration.id,generation:input.generation||integration.connection_generation},w,user.id,sid,'custom',integration.name,{apiToken:proposed},await sha256(proposed));
+   const token=installed.reused?(await credential(db,installed.integration)).secrets.apiToken:proposed;
+   if(!token)throw new Error('Atualize as integrações e gere uma nova credencial.');
+   return json(req,{integration:installed.integration,name:installed.name,token,endpoint:env('TRACKING_CALLBACK_ORIGIN')+'/functions/v1/tracking-webhook?provider=custom',notice:'Exibido uma vez; mantenha em local privado.'});
   }
   if(input.action==='queue_sync'){
    allowReads();
@@ -419,7 +442,7 @@ Deno.serve(async(req)=>{
   if(error instanceof MetaError)return json(req,{error:error.message,code:error.code},error.code==='rate_limit'?429:error.code==='ad_status_conflict'?409:422);
   console.error('tracking-api rejected:',error?.code||'validation');
   const msg=String(error?.message||'');
-  const safe=/^(Informe|Conta não|Conta Meta|Selecione|Confirme|Reconecte|O login da Meta|A Meta|Atualize|Forbidden|Unauthorized|Plataforma)/.test(msg)?msg:'Não foi possível concluir. Confira a conexão e as permissões da plataforma.';
-  return json(req,{error:safe},msg==='Unauthorized'?401:400);
+  const safe=/^(Informe|Conta não|Conta Meta|Selecione|Confirme|Reconecte|O login da Meta|A Meta|Atualize|Forbidden|Unauthorized|Plataforma|Limite de 10|Integração indisponível)/.test(msg)?msg:'Não foi possível concluir. Confira a conexão e as permissões da plataforma.';
+  return json(req,{error:safe},msg==='Unauthorized'?401:error?.code==='54000'?409:400);
  }
 });
