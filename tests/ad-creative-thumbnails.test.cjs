@@ -85,6 +85,9 @@ test('Meta hover preview requests a larger rendition and returns only safe media
   assert.equal(calls,1);
   assert.deepEqual(await metaCreativePreview(config,'123',async()=>Response.json({id:'123',image_url:'https://example.test/unsafe',thumbnail_url:large+'?access_token=secret'})),{creative_id:'123',urls:[]});
   await assert.rejects(metaCreativePreview(config,'123',async()=>Response.json({id:'999',thumbnail_url:large})),/indisponível/);
+  const fallback=await metaCreativePreview(config,'123',async url=>url.searchParams.get('fields').includes('image_url')?
+    Response.json({error:{code:100,message:'Field unavailable'}},{status:400}):Response.json({id:'123',thumbnail_url:large}));
+  assert.deepEqual(fallback,{creative_id:'123',urls:[large]});
 });
 
 test('preview geometry stays inside wide, narrow and zoomed viewports at every edge', () => {

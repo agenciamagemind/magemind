@@ -31,9 +31,9 @@
  let setup=null,costRules=[],costProducts=[],costHistory=false,celebrating=false,welcomePending=null,sessionStarted=Date.now(),onboardingExpanded=false;
  const day=timestamp=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date(timestamp));
  const state={workspace:null,tab:'overview',preset:'week',...periods.range('week'),currency:'BRL',page:1,status:'',provider:'',integration:'',channel:'',payment:'',search:'',orderSort:'newest'};
- const creativePreview=window.MagemindCreativePreview.create({scope:()=>state.workspace,safeUrl:adCreativeSource,
+ const creativePreview=window.MagemindCreativePreview?.create({scope:()=>state.workspace,safeUrl:adCreativeSource,
   load:input=>pilot&&!state.simulation_only&&window.MagemindTrackingBackend?.edge?
-   window.MagemindTrackingBackend.edge({action:'meta_creative_preview',...input}):Promise.resolve(null)});
+   window.MagemindTrackingBackend.edge({action:'meta_creative_preview',...input}):Promise.resolve(null)})||{hide(){},clear(){}};
  function campaignView(provider){
   const key=state.workspace+':'+provider;
   if(!adViews.has(key))adViews.set(key,{level:'campaign',sort:'spend_minor',direction:'desc',parent:'',account:'',accountIds:[],delivery:'',checked:new Set(),nodes:[],visible:[],accounts:[]});

@@ -684,9 +684,15 @@ function media(value){
 }
 
 export async function metaCreativePreview(config,creativeId,fetcher=fetch){
-  const requested=id(creativeId,'criativo');
+  const requested=id(creativeId,'Selecione um criativo válido.');
   const params={fields:'id,image_url,thumbnail_url',thumbnail_width:'640',thumbnail_height:'640'};
-  const creative=await metaRead(config,requested,params,fetcher);
+  let creative;
+  try{creative=await metaRead(config,requested,params,fetcher);}
+  catch(error){
+    if(Number(error?.providerCode)!==100)throw error;
+    // Some creative formats expose the rendered thumbnail but omit image_url.
+    creative=await metaRead(config,requested,{fields:'id,thumbnail_url',thumbnail_width:'512',thumbnail_height:'512'},fetcher);
+  }
   if(String(creative.id)!==requested)throw new MetaInputError('Prévia do criativo indisponível.');
   return {creative_id:requested,urls:[...new Set([metaThumbnail(creative.image_url),metaThumbnail(creative.thumbnail_url)].filter(Boolean))]};
 }
